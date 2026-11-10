@@ -547,10 +547,8 @@ function Production.compute_production(factory, full)
                         local output_inv = entity.get_output_inventory()
                         ---@cast output_inv -nil
                         local products = recipe.products
-                        local fluidbox = nil
-                        local fluid_index = 1
                         local item_index = 1
-                        for index, product in pairs(products) do
+                        for _, product in pairs(products) do
                             if product.type == "item" then
                                 local count = output_inv[item_index].count
                                 local amount = product.amount
@@ -563,22 +561,10 @@ function Production.compute_production(factory, full)
                                 end
                                 item_index = item_index + 1
                             else
-                                if not fluidbox then
-                                    fluidbox = entity.fluidbox
-                                    for _, p in pairs(recipe.ingredients) do
-                                        if p.type == "fluid" then
-                                            fluid_index = fluid_index + 1
-                                        end
-                                    end
-                                end
-
-                                local fb = fluidbox[fluid_index]
-                                if fb and fb.amount > 0 then
+                                if entity.get_fluid_count(product.name) > 0 then
                                     machine.full_output_product = "fluid/" .. product.name
                                     break
                                 end
-
-                                fluid_index = fluid_index + 1
                             end
                         end
                     end
