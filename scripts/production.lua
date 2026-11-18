@@ -174,6 +174,8 @@ function Production.load_structure(factory, entities)
                         local probability = (product.independent_probability or 1) * pmax
 
                         local amount = product.amount or ((product.amount_max + product.amount_min) / 2)
+                        amount = amount + (product.extra_count_fraction or 0)
+
                         local total
                         if product.ignored_by_productivity then
                             total = (amount + (amount - product.ignored_by_productivity) * productivity_bonus) * probability * theorical_craft_s
