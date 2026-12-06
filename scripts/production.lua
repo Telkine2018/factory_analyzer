@@ -178,7 +178,7 @@ function Production.load_structure(factory, entities)
 
                         local total
                         if product.ignored_by_productivity then
-                            total = (amount + (amount - product.ignored_by_productivity) * productivity_bonus) * probability * theorical_craft_s
+                            total = (amount + math.max(0, (amount - product.ignored_by_productivity)) * productivity_bonus) * probability * theorical_craft_s
                         else
                             total = (1 + productivity_bonus) * probability * theorical_craft_s * amount
                         end
