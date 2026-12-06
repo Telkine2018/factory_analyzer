@@ -7,12 +7,10 @@ local prefix = commons.prefix
 Entities = {}
 
 
-local craft_per_time_format = "%.2f"
-
 local function apply_format(value)
     local format
-    if value < 2 then 
-        format =  "%.2f"
+    if value < 2 then
+        format = "%.3f"
     elseif value < 100 then
         format = "%.1f"
     else
@@ -23,11 +21,9 @@ end
 
 ---@param factory Factory
 function Entities.update(factory)
-
     for _, machine in pairs(factory.machine_map) do
         local entity = machine.entity
         if entity.valid and machine.produced_craft_s then
-
             local text
             if factory.itempers then
                 local craft_s
@@ -58,10 +54,10 @@ function Entities.update(factory)
                     end
                     if craft_s then
                         if #products > 1 then
-                            text = {""}
+                            text = { "" }
                             local start = true
                             for index, product in pairs(products) do
-                                if not start then   
+                                if not start then
                                     table.insert(text, " ")
                                 else
                                     start = false
@@ -101,7 +97,7 @@ function Entities.update(factory)
                         target_offset = {
                             proto.tile_width / 2, -proto.tile_height / 2
                         },
-                        color = {0, 1, 0},
+                        color = { 0, 1, 0 },
                         alignment = "right",
                         vertical_alignment = "top",
                         only_in_alt_mode = true,

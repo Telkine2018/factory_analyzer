@@ -170,7 +170,7 @@ function Production.load_structure(factory, entities)
                     local products = {}
                     machine.product_infos = {}
                     for _, product in ipairs(recipe.products) do
-                        local pmax = (product.shared_probability and product.shared_probability.max) or 1
+                        local pmax = (product.shared_probability and (product.shared_probability.max - product.shared_probability.min)) or 1
                         local probability = (product.independent_probability or 1) * pmax
 
                         local amount = product.amount or ((product.amount_max + product.amount_min) / 2)

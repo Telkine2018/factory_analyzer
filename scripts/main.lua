@@ -826,7 +826,7 @@ tools.on_event(defines.events.on_gui_hover, ---@param e EventData.on_gui_hover
         theorical = theorical * machine.usage
 
         local tooltip = {
-            format, string.format("%.2f", real), string.format("%.2f", theorical),
+            format, string.format("%.3f", real), string.format("%.3f", theorical),
             "[" .. signal.type .. "=" .. commons.get_sprite_name(signal.name) .. "]", label
         }
         e.element.tooltip = tooltip
@@ -903,8 +903,7 @@ remote.add_interface("factory_analyzer", {
         return result
     end,
 
-    get_outputs  = function(player_index)
-
+    get_outputs     = function(player_index)
         ---@type LuaPlayer
         local player = game.players[player_index]
         local vars = tools.get_vars(player)
@@ -913,7 +912,7 @@ remote.add_interface("factory_analyzer", {
         local factory = vars.factory
         if not factory then return nil end
 
-        if not factory.theorical_ingredient_map or not factory.theorical_product_map  then return nil end
+        if not factory.theorical_ingredient_map or not factory.theorical_product_map then return nil end
 
         local result = {}
         for name, amount in pairs(factory.theorical_product_map) do

@@ -92,11 +92,11 @@ function commons.set_element_values(element, real, theorical)
         return
     end
 
-    local stheorical = string.format("%.2f", theorical)
+    local stheorical = string.format("%.3f", theorical)
     ftheorical.caption = stheorical
 
     if not freal then return end
-    local sreal = string.format("%.2f", real)
+    local sreal = string.format("%.3f", real)
     local ratio = real / theorical
     if ratio == 0 then
         freal.style.font_color = { 1, 0, 0, 1 }
