@@ -576,7 +576,11 @@ function Summary.create(factory, inner_frame)
     local function add_to_list(list, product)
         local label, _, proto = get_product_name(product)
         local order
-        order                 = proto.group.order .. "  " .. proto.subgroup.order .. "  " .. proto.order
+        if proto then
+            order = proto.group.order .. "  " .. proto.subgroup.order .. "  " .. proto.order
+        else
+            order = "zzz  " .. product
+        end
         table.insert(list, {
             product = product,
             order = order,
@@ -657,16 +661,17 @@ function Summary.update(frame, factory)
     if not summary_table then return end
 
     local solver = factory.solver
-    local function set_label_rate(field_name, real, theorical)
+    local function set_label_rate(field_name, real, theorical, unit_suffix)
         local element = summary_table[field_name]
         if not element then return end
 
-        commons.set_element_values(element, real, theorical)
+        commons.set_element_values(element, real, theorical, unit_suffix)
         return element
     end
 
     local function set_product(name)
         local t_consume, t_produce, t_net, r_consume, r_produce
+        local unit_suffix = commons.get_energy_unit(name, factory.unit_label)
 
         t_consume = factory.unit_coef * (factory.theorical_ingredient_map[name] or 0)
         t_produce = factory.unit_coef * (factory.theorical_product_map[name] or 0)
@@ -674,8 +679,8 @@ function Summary.update(frame, factory)
         r_consume = factory.unit_coef * (factory.real_ingredient_map[name] or 0)
         r_produce = factory.unit_coef * (factory.real_product_map[name] or 0)
 
-        set_label_rate(name .. "/consumed", r_consume, t_consume)
-        set_label_rate(name .. "/produced", r_produce, t_produce)
+        set_label_rate(name .. "/consumed", r_consume, t_consume, unit_suffix)
+        set_label_rate(name .. "/produced", r_produce, t_produce, unit_suffix)
         local net_label = summary_table[name .. "/net"]
         if net_label then
             local consume = factory.onlytheoric and t_consume or r_consume
@@ -683,7 +688,8 @@ function Summary.update(frame, factory)
             t_net = produce - consume
             if (consume == 0 and produce > 0) or (produce == 0 and consume > 0) or
                 (consume > 0 and produce > 0 and math.abs(t_net) >= 0.001) then
-                net_label.caption = string.format("%.3f", t_net)
+                local net_str = unit_suffix and string.format("%.1f", t_net) .. unit_suffix or string.format("%.3f", t_net)
+                net_label.caption = net_str
                 if t_net < 0 then
                     net_label.style.font_color = { 1, 0, 0, 1 }
                 else

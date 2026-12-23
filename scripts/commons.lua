@@ -24,14 +24,43 @@ local commons = {
 ---@return string
 function commons.png(name) return (commons.graphic_path):format(name) end
 
+local sprite_name_cache = {}
+
 ---@param name string
 ---@return string
 function commons.get_sprite_name(name)
-    local index = string.find(name, "@", 1, true)
-    if index then
-        name = string.sub(name, 1, index - 1)
+    local cached = sprite_name_cache[name]
+    if cached ~= nil then
+        return cached
     end
-    return name
+
+    local resolved = name
+    local index = string.find(resolved, "@", 1, true)
+    if index then
+        resolved = string.sub(resolved, 1, index - 1)
+    end
+    if helpers and not helpers.is_valid_sprite_path(resolved) then
+        if resolved == "utility/heat_icon" then
+            for _, candidate in ipairs({ "utility/heat_exchange_indication", "tooltip-category-heat", "item/heat-pipe", "utility/fuel_icon" }) do
+                if helpers.is_valid_sprite_path(candidate) then
+                    resolved = candidate
+                    sprite_name_cache[name] = resolved
+                    return resolved
+                end
+            end
+        elseif resolved == "utility/electricity_icon" then
+            for _, candidate in ipairs({ "utility/electricity_icon_unplugged", "tooltip-category-electricity" }) do
+                if helpers.is_valid_sprite_path(candidate) then
+                    resolved = candidate
+                    sprite_name_cache[name] = resolved
+                    return resolved
+                end
+            end
+        end
+        resolved = ""
+    end
+    sprite_name_cache[name] = resolved
+    return resolved
 end
 
 ---@param product string
@@ -69,11 +98,49 @@ function commons.get_product_name(product)
                 label = name
             end
         end
+    elseif signal.type == "utility" then
+        if name == "electricity_icon" then
+            label = { "", { prefix .. ".energy_electric" }, " (MJ)" }
+        elseif name == "heat_icon" then
+            label = { "", { prefix .. ".energy_heat" }, " (MJ)" }
+        else
+            label = name
+        end
     end
     return label, signal, proto
 end
 
-function commons.set_element_values(element, real, theorical)
+---@param product string
+---@param unit_label string?
+---@return string?
+function commons.get_energy_unit(product, unit_label)
+    if product == "utility/electricity_icon" or product == "utility/heat_icon" then
+        if not unit_label or unit_label == "/s" then
+            return " MW"
+        end
+        return " MJ" .. unit_label
+    end
+    return nil
+end
+
+---@param value number
+---@param has_unit boolean
+---@return string
+local function format_rate(value, has_unit)
+    if not has_unit then
+        return string.format("%.3f", value)
+    end
+    local abs_v = math.abs(value)
+    if abs_v < 2 then
+        return string.format("%.3f", value)
+    elseif abs_v < 100 then
+        return string.format("%.1f", value)
+    else
+        return string.format("%.0f", value)
+    end
+end
+
+function commons.set_element_values(element, real, theorical, unit_suffix)
     if not element then return end
 
     ---@type LuaGuiElement
@@ -92,11 +159,13 @@ function commons.set_element_values(element, real, theorical)
         return
     end
 
-    local stheorical = string.format("%.3f", theorical)
+    local suffix = unit_suffix or ""
+    local has_unit = unit_suffix ~= nil
+    local stheorical = format_rate(theorical, has_unit) .. suffix
     ftheorical.caption = stheorical
 
     if not freal then return end
-    local sreal = string.format("%.3f", real)
+    local sreal = format_rate(real, has_unit) .. suffix
     local ratio = real / theorical
     if ratio == 0 then
         freal.style.font_color = { 1, 0, 0, 1 }

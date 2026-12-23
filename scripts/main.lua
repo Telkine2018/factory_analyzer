@@ -720,6 +720,21 @@ tools.on_nth_tick(10, function()
     end
 end)
 
+local supported_types = {
+    ["assembling-machine"] = true,
+    ["furnace"] = true,
+    ["mining-drill"] = true,
+    ["lab"] = true,
+    ["rocket-silo"] = true,
+    ["offshore-pump"] = true,
+    ["agricultural-tower"] = true,
+    ["boiler"] = true,
+    ["generator"] = true,
+    ["reactor"] = true,
+    ["fusion-reactor"] = true,
+    ["fusion-generator"] = true,
+}
+
 ---@param e (EventData.on_built_entity | EventData.script_raised_built)
 local function on_build(e)
     local entity = e.entity
@@ -729,9 +744,7 @@ local function on_build(e)
         return
     end
 
-    local type = entity.type
-    if type ~= "assembling-machine" and type ~= "furnace" and type ~=
-        "mining-drill" and type ~= "lab" then
+    if not supported_types[entity.type] then
         return
     end
 
@@ -786,6 +799,14 @@ local entity_destroyed_filter = {
     { filter = 'type', type = "furnace" },
     { filter = 'type', type = "mining-drill" },
     { filter = 'type', type = "lab" },
+    { filter = 'type', type = "rocket-silo" },
+    { filter = 'type', type = "offshore-pump" },
+    { filter = 'type', type = "agricultural-tower" },
+    { filter = 'type', type = "boiler" },
+    { filter = 'type', type = "generator" },
+    { filter = 'type', type = "reactor" },
+    { filter = 'type', type = "fusion-reactor" },
+    { filter = 'type', type = "fusion-generator" },
 }
 
 tools.on_event(defines.events.on_pre_player_mined_item, on_destroyed, entity_destroyed_filter)
@@ -851,9 +872,20 @@ tools.on_event(defines.events.on_gui_hover, ---@param e EventData.on_gui_hover
         end
         theorical = theorical * machine.usage
 
+        local icon_tag
+        if signal.type == "utility" then
+            local sprite = commons.get_sprite_name(product)
+            icon_tag = sprite ~= "" and ("[img=" .. sprite .. "]") or ""
+        else
+            icon_tag = "[" .. signal.type .. "=" .. commons.get_sprite_name(signal.name) .. "]"
+        end
+
+        local unit_suffix = commons.get_energy_unit(product, "/s") or ""
         local tooltip = {
-            format, string.format("%.3f", real), string.format("%.3f", theorical),
-            "[" .. signal.type .. "=" .. commons.get_sprite_name(signal.name) .. "]", label
+            format,
+            string.format("%.3f", real) .. unit_suffix,
+            string.format("%.3f", theorical) .. unit_suffix,
+            icon_tag, label
         }
         e.element.tooltip = tooltip
     end)

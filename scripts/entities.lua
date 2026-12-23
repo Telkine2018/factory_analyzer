@@ -56,7 +56,16 @@ function Entities.update(factory)
                         if #products > 1 then
                             text = { "" }
                             local start = true
+                            local all_energy = true
+                            local first_energy_unit
                             for index, product in pairs(products) do
+                                local pkey = product.type .. "/" .. product.name
+                                local eunit = commons.get_energy_unit(pkey, factory.unit_label)
+                                if not eunit then
+                                    all_energy = false
+                                elseif not first_energy_unit then
+                                    first_energy_unit = eunit
+                                end
                                 if not start then
                                     table.insert(text, " ")
                                 else
@@ -64,10 +73,15 @@ function Entities.update(factory)
                                 end
                                 local value = craft_s * product.amount * factory.unit_coef
                                 table.insert(text, apply_format(value))
+                                if eunit and not all_energy then
+                                    table.insert(text, eunit)
+                                end
                             end
-                            table.insert(text, factory.unit_label)
+                            table.insert(text, all_energy and first_energy_unit or factory.unit_label)
                         else
-                            text = apply_format(craft_s * products[1].amount * factory.unit_coef) .. factory.unit_label
+                            local pkey = products[1].type .. "/" .. products[1].name
+                            local unit = commons.get_energy_unit(pkey, factory.unit_label) or factory.unit_label
+                            text = apply_format(craft_s * products[1].amount * factory.unit_coef) .. unit
                         end
                     end
                 end

@@ -139,32 +139,41 @@ function ProductPanel.create(inner_frame, factory, product)
             machine_button.tags = { id = machine.id }
             machine_button.style.right_margin = 2
 
-            local recipe_spec = {
-                type = "choose-elem-button",
-                elem_type = "recipe",
-                locked = true,
-                style = prefix .. "_button_default"
-            }
-            if machine.recipe_name then
-                if prototypes.recipe[machine.recipe_name] then
-                    recipe_spec.recipe = machine.recipe_name
-                else
-                    local item_name = string.match(machine.recipe_name, "^item/(.+)$")
-                    local fluid_name = string.match(machine.recipe_name, "^fluid/(.+)$")
-                    local tech_name = string.match(machine.recipe_name, "^technology/(.+)$")
-                    if item_name and prototypes.item[item_name] then
-                        recipe_spec.elem_type = "item"
-                        recipe_spec.item = item_name
-                    elseif fluid_name and prototypes.fluid[fluid_name] then
-                        recipe_spec.elem_type = "fluid"
-                        recipe_spec.fluid = fluid_name
-                    elseif tech_name and prototypes.technology[tech_name] then
-                        recipe_spec.elem_type = "technology"
-                        recipe_spec.technology = tech_name
+            local recipe_button
+            if machine.recipe_name and string.match(machine.recipe_name, "^utility/") then
+                recipe_button = label_flow.add {
+                    type = "sprite-button",
+                    sprite = commons.get_sprite_name(machine.recipe_name),
+                    style = prefix .. "_button_default"
+                }
+            else
+                local recipe_spec = {
+                    type = "choose-elem-button",
+                    elem_type = "recipe",
+                    locked = true,
+                    style = prefix .. "_button_default"
+                }
+                if machine.recipe_name then
+                    if prototypes.recipe[machine.recipe_name] then
+                        recipe_spec.recipe = machine.recipe_name
+                    else
+                        local item_name = string.match(machine.recipe_name, "^item/(.+)$")
+                        local fluid_name = string.match(machine.recipe_name, "^fluid/(.+)$")
+                        local tech_name = string.match(machine.recipe_name, "^technology/(.+)$")
+                        if item_name and prototypes.item[item_name] then
+                            recipe_spec.elem_type = "item"
+                            recipe_spec.item = item_name
+                        elseif fluid_name and prototypes.fluid[fluid_name] then
+                            recipe_spec.elem_type = "fluid"
+                            recipe_spec.fluid = fluid_name
+                        elseif tech_name and prototypes.technology[tech_name] then
+                            recipe_spec.elem_type = "technology"
+                            recipe_spec.technology = tech_name
+                        end
                     end
                 end
+                recipe_button = label_flow.add(recipe_spec)
             end
-            local recipe_button = label_flow.add(recipe_spec)
             recipe_button.style.right_margin = 10
 
             recipe_flow = product_panel.add {
@@ -220,6 +229,7 @@ local status_colors = {
     [defines.entity_status.low_power] = { 1, 0, 0, 1 },
     [defines.entity_status.no_fuel] = { 1, 0, 0, 1 },
     [defines.entity_status.disabled_by_script] = { 1, 0, 0, 1 },
+    [defines.entity_status.disabled_by_control_behavior] = { 1, 0, 0, 1 },
     [defines.entity_status.marked_for_deconstruction] = { 1, 0, 0, 1 },
     [defines.entity_status.no_recipe] = { 1, 1, 1, 1 },
     [defines.entity_status.no_ingredients] = { 1, 0.5, 0, 1 },
@@ -244,12 +254,14 @@ function ProductPanel.update(inner_frame, factory)
     local product_table = tools.get_child(inner_frame, "product_table")
     ---@cast product_table -nil
 
+    local unit_suffix = commons.get_energy_unit(product, factory.unit_label)
+
     local function set_label_rate(machine, field_name, real, theorical)
         local full_name = "m" .. machine.id .. "/" .. field_name
         local element = product_table[full_name]
         real = real * factory.unit_coef
         theorical = theorical * factory.unit_coef
-        commons.set_element_values(element, real, theorical)
+        commons.set_element_values(element, real, theorical, unit_suffix)
         return element
     end
 
@@ -333,9 +345,9 @@ function ProductPanel.update(inner_frame, factory)
     for _, machine in pairs(machines) do set_product(machine) end
 
     commons.set_element_values(product_table["total_consumed"], real_consumed,
-        theorical_consumed)
+        theorical_consumed, unit_suffix)
     commons.set_element_values(product_table["total_produced"], real_produced,
-        theorical_produced)
+        theorical_produced, unit_suffix)
 end
 
 return ProductPanel

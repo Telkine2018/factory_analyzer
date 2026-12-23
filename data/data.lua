@@ -15,14 +15,22 @@ local selection_tool = {
         border_color = { r=0, g=0, b=1 },
         cursor_box_type = "entity",
         mode = {"same-force", "any-entity" },
-        entity_type_filters = {"assembling-machine", "furnace", "mining-drill", "lab"}
+        entity_type_filters = {
+            "assembling-machine", "furnace", "mining-drill", "lab",
+            "rocket-silo", "offshore-pump", "agricultural-tower",
+            "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator"
+        }
     },
     
     alt_select = {
         border_color = { r=0, g=0, b=1 },
         cursor_box_type = "entity",
         mode = {"same-force", "any-entity" },
-        alt_entity_type_filters = {"assembling-machine", "furnace", "mining-drill", "lab"}
+        entity_type_filters = {
+            "assembling-machine", "furnace", "mining-drill", "lab",
+            "rocket-silo", "offshore-pump", "agricultural-tower",
+            "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator"
+        }
     },
     
     flags = { "not-stackable", "only-in-cursor", "spawnable"},

@@ -2,16 +2,23 @@
 Version: 2.1.1
 Date: 23. 12. 2026.
   Features:
+    - Add support for rocket-silo, offshore-pump, agricultural-tower, boiler, generator, reactor, fusion-reactor, and fusion-generator prototypes
+    - Treat electricity (MW / MJ) and heat (MW / MJ) as producible/consumable resources across Summary, Product panel, entity overlays, and solver
     - Add processing of labs to compute science pack consumption and energy consumption using the current research
     - Add energy consumption table in Summary showing power (W) and fuel/fluid quantity per second by energy source (electric, heat, fluid, burner, void), comparing real vs. theoretical usage
     - Add net rate column (produced minus consumed) in Summary
     - Display recipe icon next to each machine in the Product panel
   Changes:
+    - Compute nuclear reactor neighbour bonus from adjacent reactors even when idle or unfueled
+    - Exclude heat-powered boilers (heat exchangers) from the Energy section since heat is tracked as a consumed resource
+    - Cache resolved sprite paths in commons.get_sprite_name
     - Add relaxed LP solver fallback when exact equation solving fails, allowing intermediate surplus without deficit
     - Skip constraining products that lack both a net producer and a net consumer (e.g. asteroid crushing) and prevent negative solver values
     - Support extra_count_fraction on recipe products
     - Display 3 decimal places for rates (and values below 2 in entity overlays) instead of 2
   Bugfixes:
+    - Add missing disabled_by_control_behavior status localization
+    - Fix boiler and heat exchanger input/output fluid rate calculation when input and output fluids have different heat capacities (e.g. Krastorio 2)
     - Fix crash on fluid recipes when checking full output by using get_fluid_count
     - Fix shared_probability calculation (use max - min instead of max)
     - Fix ignored_by_productivity calculation when product amount is smaller than ignored_by_productivity
