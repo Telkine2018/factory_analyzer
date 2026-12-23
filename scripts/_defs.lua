@@ -44,6 +44,8 @@ local tools = require("scripts.tools")
 ---@field theorical_ingredient_map table<string, number>
 ---@field real_product_map table<string, number>
 ---@field real_ingredient_map table<string, number>
+---@field energy_map table<string, number>
+---@field real_energy_map table<string, number>
 ---@field last_update number    @ Date of last update of machine analyzis
 ---@field tick number           @ Last tick of real production computation / period <> 0
 ---@field last_compute number   @ Last tick of real production computation

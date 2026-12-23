@@ -7,6 +7,88 @@ local production_update_rate = 120
 
 local use_temperature = false
 
+---@param proto LuaEntityPrototype
+---@param entity LuaEntity?
+---@return string?
+local function get_energy_key(proto, entity)
+    if proto.fluid_energy_source_prototype then
+        local fluid_source = proto.fluid_energy_source_prototype
+        local filter = fluid_source.fluid_box and fluid_source.fluid_box.filter
+        if filter then
+            return "fluid/" .. filter.name
+        end
+        return "fluid"
+    elseif proto.burner_prototype then
+        if entity and entity.valid then
+            local burner = entity.burner
+            if burner then
+                local currently_burning = burner.currently_burning
+                if currently_burning and currently_burning.name then
+                    return "item/" .. currently_burning.name.name
+                end
+                local inv = burner.inventory
+                if inv and inv.valid then
+                    for i = 1, #inv do
+                        local stack = inv[i]
+                        if stack.valid_for_read then
+                            return "item/" .. stack.name
+                        end
+                    end
+                end
+            end
+        end
+        local burner_proto = proto.burner_prototype
+        local categories = {}
+        if burner_proto.fuel_categories then
+            for category, _ in pairs(burner_proto.fuel_categories) do
+                table.insert(categories, category)
+            end
+        end
+        if #categories > 0 then
+            table.sort(categories)
+            return "burner/" .. table.concat(categories, ",")
+        end
+        return "burner"
+    elseif proto.electric_energy_source_prototype then
+        return "electric"
+    elseif proto.heat_energy_source_prototype then
+        return "heat"
+    elseif proto.void_energy_source_prototype then
+        return "void"
+    end
+    return nil
+end
+
+Production.get_energy_key = get_energy_key
+
+---@param entity LuaEntity
+---@return string?
+---@return number
+local function get_machine_energy(entity)
+    local proto = entity.prototype
+    local energy_key = get_energy_key(proto, entity)
+    if not energy_key then return nil, 0 end
+    local energy_usage = proto.get_max_energy_usage(entity.quality)
+    local consumption = math.max(-0.8, entity.consumption_bonus)
+    return energy_key, energy_usage * (1 + consumption) * 60
+end
+
+---@param factory Factory
+local function compute_energy_map(factory)
+    local energy_map = {}
+    for _, machine in pairs(factory.machines) do
+        local entity = machine.entity
+        if entity.valid and machine.recipe_name then
+            local energy_key, energy = get_machine_energy(entity)
+            if energy_key and energy > 0 then
+                energy = energy * (machine.usage or 1)
+                energy_map[energy_key] = (energy_map[energy_key] or 0) + energy
+            end
+        end
+    end
+    factory.energy_map = energy_map
+end
+
 ---@param factory Factory
 ---@param entity LuaEntity
 ---@return Machine
@@ -396,6 +478,7 @@ function Production.load_structure(factory, entities)
     factory.theorical_product_map = product_map
     factory.theorical_ingredient_map = ingredient_map
     if factory.solver then Production.solve(factory) end
+    compute_energy_map(factory)
     return factory
 end
 
@@ -447,6 +530,8 @@ function Production.new_factory()
         theorical_ingredient_map = {},
         real_ingredient_map = {},
         real_product_map = {},
+        energy_map = {},
+        real_energy_map = {},
         tick = nil,
         free_products = {}
     }
@@ -474,11 +559,15 @@ function Production.compute_production(factory, full)
 
     if not factory.last_update then factory.last_update = current_tick end
 
-    local real_product_map, real_ingredient_map
+    local real_product_map, real_ingredient_map, energy_map, real_energy_map
     real_product_map = {}
     real_ingredient_map = {}
+    energy_map = {}
+    real_energy_map = {}
     factory.real_product_map = real_product_map
     factory.real_ingredient_map = real_ingredient_map
+    factory.energy_map = energy_map
+    factory.real_energy_map = real_energy_map
 
     local saved = not full or not previous_tick
     for i = #machines, 1, -1 do
@@ -597,6 +686,16 @@ function Production.compute_production(factory, full)
                 craft_per_s = machine.theorical_craft_s * machine.productivity * usage
             end
             machine.craft_per_s = craft_per_s
+            local energy_key, max_energy = get_machine_energy(entity)
+            if energy_key and max_energy > 0 then
+                local theorical_energy = max_energy * (machine.usage or 1)
+                energy_map[energy_key] = (energy_map[energy_key] or 0) + theorical_energy
+                if machine.produced_craft_s and machine.produced_craft_s > 0 then
+                    local real_usage = math.max(0, math.min(1, craft_per_s / machine.produced_craft_s))
+                    local real_energy = max_energy * real_usage
+                    real_energy_map[energy_key] = (real_energy_map[energy_key] or 0) + real_energy
+                end
+            end
             if machine.products then
                 for _, info in pairs(machine.product_infos) do
                     local name = info.type .. "/" .. info.name
