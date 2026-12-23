@@ -1,10 +1,19 @@
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.1
 Date: 23. 12. 2026.
+  Features:
+    - Add energy consumption table in Summary showing power (W) and fuel/fluid quantity per second by energy source (electric, heat, fluid, burner, void), comparing real vs. theoretical usage
+    - Add net rate column (produced minus consumed) in Summary
+    - Display recipe icon next to each machine in the Product panel
   Changes:
-    - Improve production computation
-    - Improve UI
-    - Add energy computation
+    - Add relaxed LP solver fallback when exact equation solving fails, allowing intermediate surplus without deficit
+    - Skip constraining products that lack both a net producer and a net consumer (e.g. asteroid crushing) and prevent negative solver values
+    - Support extra_count_fraction on recipe products
+    - Display 3 decimal places for rates (and values below 2 in entity overlays) instead of 2
+  Bugfixes:
+    - Fix crash on fluid recipes when checking full output by using get_fluid_count
+    - Fix shared_probability calculation (use max - min instead of max)
+    - Fix ignored_by_productivity calculation when product amount is smaller than ignored_by_productivity
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.0
 Date: 29. 08. 2026.
