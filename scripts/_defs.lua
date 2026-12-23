@@ -51,6 +51,7 @@ local tools = require("scripts.tools")
 ---@field last_compute number   @ Last tick of real production computation
 ---@field structure_change boolean  @ structure has changed
 ---@field solver_failure boolean
+---@field relaxed_products table<string, number>?   @ products with relaxed constraint (surplus /s)
 ---@field free_products table<string, boolean>
 ---@field usage_map table<string, number>
 ---@field solver boolean        @ Use solver

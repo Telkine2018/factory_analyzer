@@ -18,11 +18,10 @@ local ProductPanel = {}
 
 ---@param inner_frame LuaGuiElement
 ---@param factory Factory
----@param product string    
+---@param product string
 function ProductPanel.create(inner_frame, factory, product)
-
     inner_frame.clear()
-    inner_frame.tags = {mode = "product", product = product}
+    inner_frame.tags = { mode = "product", product = product }
 
     local solver = factory.solver
     local onlytheoric = factory.onlytheoric
@@ -38,11 +37,10 @@ function ProductPanel.create(inner_frame, factory, product)
 
     ---@param name string
     local function add_label(name, w)
-
         if not w then w = value_w end
         local element = product_panel.add {
             type = "label",
-            caption = {prefix .. "." .. name}
+            caption = { prefix .. "." .. name }
         }
 
         element.style.minimal_width = w
@@ -50,7 +48,7 @@ function ProductPanel.create(inner_frame, factory, product)
     end
 
     -- machine
-    product_panel.add {type = "label"}
+    product_panel.add { type = "label" }
 
     add_label("recipe")
     add_label("produced_rate")
@@ -63,7 +61,6 @@ function ProductPanel.create(inner_frame, factory, product)
     local machines = Production.select_machines(factory, product)
 
     local function add_empty_slot_with_name(full_name)
-
         local flow = product_panel.add {
             type = "flow",
             name = full_name,
@@ -74,12 +71,12 @@ function ProductPanel.create(inner_frame, factory, product)
         local label
 
         if not onlytheoric then
-            label = flow.add {type = "label", name = "real"}
+            label = flow.add { type = "label", name = "real" }
             label.style.horizontal_align = "right"
             label.style.minimal_width = (value_w - 5) / 2
-            label = flow.add {type = "label", caption = "/", name = "separator"}
+            label = flow.add { type = "label", caption = "/", name = "separator" }
         end
-        label = flow.add {type = "label", name = "theorical"}
+        label = flow.add { type = "label", name = "theorical" }
         if not onlytheoric then
             label.style.horizontal_align = "left"
             label.style.minimal_width = (value_w - 5) / 2
@@ -91,13 +88,12 @@ function ProductPanel.create(inner_frame, factory, product)
     end
 
     local function add_empty_slot(machine, field_name)
-
         local full_name = "m" .. machine.id .. "/" .. field_name
         return add_empty_slot_with_name(full_name)
     end
 
     local function add_usage(machine)
-        local full_name = "m" .. machine.id .. "/usage" 
+        local full_name = "m" .. machine.id .. "/usage"
         local label = product_panel.add {
             type = "label",
             name = full_name
@@ -109,7 +105,6 @@ function ProductPanel.create(inner_frame, factory, product)
     local recipe_flow
 
     local function add_button(product, type, machine)
-
         local button = recipe_flow.add {
             type = "sprite-button",
             sprite = commons.get_sprite_name(product),
@@ -126,7 +121,6 @@ function ProductPanel.create(inner_frame, factory, product)
     end
 
     for _, machine in pairs(machines) do
-
         local proto = prototypes.entity[machine.name]
         if proto.items_to_place_this and #proto.items_to_place_this > 0 then
             local item = proto.items_to_place_this[1].name
@@ -135,14 +129,39 @@ function ProductPanel.create(inner_frame, factory, product)
                 direction = "horizontal"
             }
             local machine_button = label_flow.add {
-                type = "sprite-button",
-                sprite = "item/" .. item,
-                tooltip = proto.localised_name,
+                type = "choose-elem-button",
+                elem_type = "item",
+                item = item,
+                locked = true,
                 style = prefix .. "_button_default",
                 name = prefix .. "_machine"
             }
-            machine_button.tags = {id = machine.id}
-            machine_button.style.right_margin = 10
+            machine_button.tags = { id = machine.id }
+            machine_button.style.right_margin = 2
+
+            local recipe_spec = {
+                type = "choose-elem-button",
+                elem_type = "recipe",
+                locked = true,
+                style = prefix .. "_button_default"
+            }
+            if machine.recipe_name then
+                if prototypes.recipe[machine.recipe_name] then
+                    recipe_spec.recipe = machine.recipe_name
+                else
+                    local item_name = string.match(machine.recipe_name, "^item/(.+)$")
+                    local fluid_name = string.match(machine.recipe_name, "^fluid/(.+)$")
+                    if item_name and prototypes.item[item_name] then
+                        recipe_spec.elem_type = "item"
+                        recipe_spec.item = item_name
+                    elseif fluid_name and prototypes.fluid[fluid_name] then
+                        recipe_spec.elem_type = "fluid"
+                        recipe_spec.fluid = fluid_name
+                    end
+                end
+            end
+            local recipe_button = label_flow.add(recipe_spec)
+            recipe_button.style.right_margin = 10
 
             recipe_flow = product_panel.add {
                 type = "flow",
@@ -153,7 +172,7 @@ function ProductPanel.create(inner_frame, factory, product)
                 add_button(n, "consumed", machine)
             end
 
-            recipe_flow.add {type = "label", caption = " -> "}
+            recipe_flow.add { type = "label", caption = " -> " }
 
             for n, count in pairs(machine.products) do
                 add_button(n, "produced", machine)
@@ -173,15 +192,15 @@ function ProductPanel.create(inner_frame, factory, product)
             end
 
             if solver or not onlytheoric then
-                add_usage(machine)            
+                add_usage(machine)
             end
         end
     end
 
     -- name
-    product_panel.add {type = "label", caption = {prefix .. ".total"}}
+    product_panel.add { type = "label", caption = { prefix .. ".total" } }
     -- recipe
-    product_panel.add {type = "empty-widget"}
+    product_panel.add { type = "empty-widget" }
 
     add_empty_slot_with_name("total_produced")
     add_empty_slot_with_name("total_consumed")
@@ -191,27 +210,26 @@ local status_names = {}
 for name, value in pairs(defines.entity_status) do status_names[value] = name end
 
 local status_colors = {
-    [defines.entity_status.working] = {0, 1, 0, 1},
-    [defines.entity_status.normal] = {0, 1, 0, 1},
-    [defines.entity_status.no_power] = {1, 0, 0, 1},
-    [defines.entity_status.low_power] = {1, 0, 0, 1},
-    [defines.entity_status.no_fuel] = {1, 0, 0, 1},
-    [defines.entity_status.disabled_by_script] = {1, 0, 0, 1},
-    [defines.entity_status.marked_for_deconstruction] = {1, 0, 0, 1},
-    [defines.entity_status.no_recipe] = {1, 1, 1, 1},
-    [defines.entity_status.no_ingredients] = {1, 0.5, 0, 1},
-    [defines.entity_status.no_minable_resources] = {1, 0.5, 0, 1},
-    [defines.entity_status.fluid_ingredient_shortage] = {1, 0.5, 0, 1},
-    [defines.entity_status.full_output] = {1, 1, 0, 1},
-    [defines.entity_status.item_ingredient_shortage] = {1, 0.5, 0, 1},
-    [defines.entity_status.missing_required_fluid] = {1, 0.5, 0, 1},
-    [defines.entity_status.waiting_for_space_in_destination] = {1, 1, 0, 1}
+    [defines.entity_status.working] = { 0, 1, 0, 1 },
+    [defines.entity_status.normal] = { 0, 1, 0, 1 },
+    [defines.entity_status.no_power] = { 1, 0, 0, 1 },
+    [defines.entity_status.low_power] = { 1, 0, 0, 1 },
+    [defines.entity_status.no_fuel] = { 1, 0, 0, 1 },
+    [defines.entity_status.disabled_by_script] = { 1, 0, 0, 1 },
+    [defines.entity_status.marked_for_deconstruction] = { 1, 0, 0, 1 },
+    [defines.entity_status.no_recipe] = { 1, 1, 1, 1 },
+    [defines.entity_status.no_ingredients] = { 1, 0.5, 0, 1 },
+    [defines.entity_status.no_minable_resources] = { 1, 0.5, 0, 1 },
+    [defines.entity_status.fluid_ingredient_shortage] = { 1, 0.5, 0, 1 },
+    [defines.entity_status.full_output] = { 1, 1, 0, 1 },
+    [defines.entity_status.item_ingredient_shortage] = { 1, 0.5, 0, 1 },
+    [defines.entity_status.missing_required_fluid] = { 1, 0.5, 0, 1 },
+    [defines.entity_status.waiting_for_space_in_destination] = { 1, 1, 0, 1 }
 }
 
 ---@param inner_frame LuaGuiElement
 ---@param factory Factory
 function ProductPanel.update(inner_frame, factory)
-
     local solver = factory.solver
     local onlytheoric = factory.onlytheoric
 
@@ -221,7 +239,6 @@ function ProductPanel.update(inner_frame, factory)
     ---@cast product_table -nil
 
     local function set_label_rate(machine, field_name, real, theorical)
-
         local full_name = "m" .. machine.id .. "/" .. field_name
         local element = product_table[full_name]
         real = real * factory.unit_coef
@@ -237,7 +254,6 @@ function ProductPanel.update(inner_frame, factory)
 
     ---@param machine Machine
     local function set_product(machine)
-
         local real, theorical = get_consumed_numbers(machine, product)
         theorical = theorical * machine.usage
         set_label_rate(machine, "consumed", real, theorical)
@@ -255,9 +271,9 @@ function ProductPanel.update(inner_frame, factory)
         local element = product_table["m" .. machine.id .. "/status"]
         if element then
             local color = status_colors[status]
-            if not color then color = {1, 1, 1, 1} end
+            if not color then color = { 1, 1, 1, 1 } end
             local status_name = status_names[status]
-            element.caption = {prefix .. "_status." .. status_name}
+            element.caption = { prefix .. "_status." .. status_name }
             element.style.font_color = color
         end
 
@@ -265,7 +281,7 @@ function ProductPanel.update(inner_frame, factory)
             if machine.missing_product then
                 local recipe_flow = product_table["recipe_flow_" .. machine.id]
                 local button = recipe_flow[machine.missing_product ..
-                                   "/consumed"]
+                "/consumed"]
                 if button then
                     button.style = prefix .. "_button_missing"
                 end
@@ -293,7 +309,7 @@ function ProductPanel.update(inner_frame, factory)
         end
 
         if solver or not onlytheoric then
-            local field_name =  "m" .. machine.id .. "/usage" 
+            local field_name = "m" .. machine.id .. "/usage"
             local usage_label = product_table[field_name]
             if usage_label then
                 local usage
@@ -302,7 +318,7 @@ function ProductPanel.update(inner_frame, factory)
                 elseif solver then
                     usage = machine.craft_per_s / machine.produced_craft_s / machine.usage
                 else
-                    usage = machine.craft_per_s / machine.produced_craft_s 
+                    usage = machine.craft_per_s / machine.produced_craft_s
                 end
                 usage_label.caption = string.format("%.1f", usage * 100) .. " %"
             end
@@ -311,10 +327,9 @@ function ProductPanel.update(inner_frame, factory)
     for _, machine in pairs(machines) do set_product(machine) end
 
     commons.set_element_values(product_table["total_consumed"], real_consumed,
-                               theorical_consumed)
+        theorical_consumed)
     commons.set_element_values(product_table["total_produced"], real_produced,
-                               theorical_produced)
+        theorical_produced)
 end
-
 
 return ProductPanel

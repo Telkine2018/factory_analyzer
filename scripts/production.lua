@@ -767,10 +767,163 @@ function Production.select_machines(factory, product)
     return machines
 end
 
+-- Penalty applied to surplus production (relative to recipe usage) in relaxed solver
+local surplus_penalty = 0.01
+-- Minimum objective weight of a recipe (keeps every recipe worth running)
+local min_recipe_weight = 0.001
+
+--- Relaxed solver used when the exact resolution fails.
+--- Each constraint "production = consumption" is relaxed into "production >= consumption":
+--- an intermediate product may be produced in surplus but never in deficit.
+--- LP: maximize sum(w_r * x_r) with  sum_r a_pr * x_r >= 0 (each product p), 0 <= x_r <= 1
+--- w_r = 1 - penalty * sum_p a_pr (normalized) => balanced solutions are preferred when
+--- they do not reduce machine usage, otherwise surplus (more production) is accepted.
+---@param recipe_names string[]
+---@param constraints {name:string, equations:table<string, number>}[]
+---@return table<string, number>?    @ recipe usage
+---@return table<string, number>?    @ product surplus (only relaxed constraints)
+local function solve_relaxed(recipe_names, constraints)
+    local n = #recipe_names
+    if n == 0 then return nil end
+
+    local index = {}
+    for i, r in ipairs(recipe_names) do index[r] = i end
+
+    local m1 = #constraints
+    local rows = m1 + n
+    local cols = n + rows -- recipe variables + slack variables
+
+    local T, b, basis = {}, {}, {}
+    local weight = {}
+    for j = 1, n do weight[j] = 1 end
+
+    local function new_row()
+        local row = {}
+        for j = 1, cols do row[j] = 0 end
+        return row
+    end
+
+    -- product rows : -sum(a_pr * x_r) + s_p = 0
+    for i, c in ipairs(constraints) do
+        local row = new_row()
+        local maxv = 0
+        for _, v in pairs(c.equations) do
+            if math.abs(v) > maxv then maxv = math.abs(v) end
+        end
+        if maxv > 0 then
+            for r, v in pairs(c.equations) do
+                local j = index[r]
+                if j then
+                    local a = v / maxv
+                    row[j] = -a
+                    weight[j] = weight[j] - surplus_penalty * a
+                end
+            end
+        end
+        row[n + i] = 1
+        T[i], b[i], basis[i] = row, 0, n + i
+    end
+
+    -- bound rows : x_r + s = 1
+    for k = 1, n do
+        local i = m1 + k
+        local row = new_row()
+        row[k] = 1
+        row[n + i] = 1
+        T[i], b[i], basis[i] = row, 1, n + i
+    end
+
+    -- objective row (reduced costs)
+    local z = {}
+    for j = 1, cols do z[j] = 0 end
+    for j = 1, n do z[j] = -math.max(weight[j], min_recipe_weight) end
+
+    local eps = 1e-9
+    local max_pivot = 50 * (rows + cols)
+    local pivot_count = 0
+    local stop_reason = "max_pivot"
+    for _ = 1, max_pivot do
+        -- Bland's rule (no cycling: many rows are degenerate with b = 0)
+        local enter
+        for j = 1, cols do
+            if z[j] < -eps then
+                enter = j
+                break
+            end
+        end
+        if not enter then
+            stop_reason = "optimal"
+            break
+        end
+
+        local leave, best
+        for i = 1, rows do
+            local a = T[i][enter]
+            if a > eps then
+                local ratio = b[i] / a
+                if not best or ratio < best - eps or
+                    (math.abs(ratio - best) <= eps and basis[i] < basis[leave]) then
+                    best = ratio
+                    leave = i
+                end
+            end
+        end
+        if not leave then
+            return nil
+        end -- unbounded: cannot happen (x <= 1)
+        pivot_count = pivot_count + 1
+
+        local prow = T[leave]
+        local pv = prow[enter]
+        for j = 1, cols do prow[j] = prow[j] / pv end
+        b[leave] = b[leave] / pv
+        for i = 1, rows do
+            if i ~= leave then
+                local f = T[i][enter]
+                if f ~= 0 then
+                    local row = T[i]
+                    for j = 1, cols do row[j] = row[j] - f * prow[j] end
+                    b[i] = b[i] - f * b[leave]
+                end
+            end
+        end
+        local f = z[enter]
+        for j = 1, cols do z[j] = z[j] - f * prow[j] end
+        basis[leave] = enter
+    end
+
+    local values = {}
+    for j = 1, n do values[recipe_names[j]] = 0 end
+    for i = 1, rows do
+        local j = basis[i]
+        if j <= n then
+            local v = b[i]
+            if v < 0.00001 then v = 0 elseif v > 1 then v = 1 end
+            values[recipe_names[j]] = v
+        end
+    end
+
+    -- products whose constraint has been relaxed (surplus)
+    local surplus = {}
+    for _, c in ipairs(constraints) do
+        local s, produced = 0, 0
+        for r, v in pairs(c.equations) do
+            local x = values[r] or 0
+            s = s + v * x
+            if v > 0 then produced = produced + v * x end
+        end
+        if produced > 0 and s > 0.001 * produced then
+            surplus[c.name] = s
+        end
+    end
+    return values, surplus
+end
+
 ---@param factory Factory
 function Production.solve(factory)
     -- if true then return end
     factory.usage_map = nil
+    factory.relaxed_products = nil
 
     ---@type table<string, ProductNode>
     local products = {}
@@ -812,11 +965,35 @@ function Production.solve(factory)
     local equations = {}
     local product_names = {}
 
+    -- A constraint (production = consumption) is only meaningful if at least one recipe
+    -- is a net producer and another one a net consumer of the product.
+    -- Ex: asteroid crushing consumes 1 chunk and returns 0.2 chunk => net consumer only,
+    -- the chunk is in fact a raw input and must not be constrained.
+    ---@param eqs table<string, number>
+    ---@return boolean
+    local function has_producer_and_consumer(eqs)
+        local maxv = 0
+        for _, v in pairs(eqs) do
+            if math.abs(v) > maxv then maxv = math.abs(v) end
+        end
+        local eps = maxv * 0.000001
+        local has_pos, has_neg = false, false
+        for _, v in pairs(eqs) do
+            if v > eps then
+                has_pos = true
+            elseif v < -eps then
+                has_neg = true
+            end
+        end
+        return has_pos and has_neg
+    end
+
     for _, product in pairs(products) do
         if product.output then
             if product.input then
                 if table_size(product.equations) > 1 and
-                    not factory.free_products[product.name] then
+                    not factory.free_products[product.name] and
+                    has_producer_and_consumer(product.equations) then
                     table.insert(equations, product.equations)
                     table.insert(product_names, product.name)
                 end
@@ -824,10 +1001,24 @@ function Production.solve(factory)
         end
     end
 
+    -- Copy of constraints for relaxed solver (gauss elimination modifies equations)
+    local relaxed_constraints = {}
+    for i, eq in ipairs(equations) do
+        local copy = {}
+        for n, v in pairs(eq) do copy[n] = v end
+        table.insert(relaxed_constraints, { name = product_names[i], equations = copy })
+    end
+    local recipe_names = {}
+    for name, _ in pairs(recipes) do table.insert(recipe_names, name) end
+    table.sort(recipe_names)
+
     local function trim(v) return math.abs(v) > 0.0001 and v or nil end
 
     local iter = 1
     local max_iter = settings.global[commons.prefix .. "-solver_iteration"].value
+
+    ---@type { [string]:[boolean]}
+    local negative_values = {}
     while (true) do
         local eq_var_names = {}
         local name_map = {}
@@ -908,18 +1099,27 @@ function Production.solve(factory)
                 for n, v in pairs(eq) do
                     if n ~= var then
                         local var_value = var_values[n]
-                        if not var_value then
+                        if negative_values[n] then
+                            var_value = 0
+                            var_values[n] = 0
+                        elseif not var_value then
                             if v > 0 then
                                 local limit = value / v
                                 if limit > 1 then
                                     var_value = 1
                                 elseif math.abs(limit) >= 0.00001 then
+                                    --elseif limit >= 0.00001 then
                                     var_value = limit
                                 else
                                     var_value = 0
                                 end
                             else
                                 var_value = 1
+                            end
+                            if var_value <= -0.00001 then
+                                negative_values[n] = true
+                                need_pass2 = true
+                                var_value = 0
                             end
                             var_values[n] = var_value
                             value = value - var_value * v
@@ -964,9 +1164,61 @@ function Production.solve(factory)
 
         factory.var_values = var_values
         iter = iter + 1
+        if not need_pass2 then
+            local all_null = true
+            for _, v in pairs(var_values) do
+                if math.abs(v) >= 0.001 then
+                    all_null = false
+                    break
+                end
+            end
+            if all_null then
+                need_pass2 = true
+            end
+        end
+        if need_pass2 and iter > max_iter then
+            -- Exact resolution failed: relax constraints (allow surplus, never deficit)
+            local relaxed_values, surplus = solve_relaxed(recipe_names, relaxed_constraints)
+            if relaxed_values then
+                var_values = relaxed_values
+                factory.var_values = var_values
+                factory.relaxed_products = surplus
+                need_pass2 = false
+            end
+        end
         if not need_pass2 or iter > max_iter then
             local ingredient_map = {}
             local product_map = {}
+
+            local has_negative = false
+            for _, v in pairs(var_values) do
+                if v < 0 then
+                    has_negative = true
+                    break
+                end
+            end
+            if has_negative then
+                local neg_parts = {}
+                for k, v in pairs(var_values) do
+                    if v < 0 then
+                        table.insert(neg_parts, k .. "=" .. tostring(v))
+                    end
+                end
+                local eq_parts = {}
+                for _, c in ipairs(relaxed_constraints) do
+                    local terms = {}
+                    for r, v in pairs(c.equations) do
+                        table.insert(terms, r .. ":" .. tostring(v))
+                    end
+                    table.insert(eq_parts, c.name .. "{" .. table.concat(terms, ", ") .. "}")
+                end
+                log("[factory_analyzer] Negative solver value detected! iter=" .. tostring(iter) ..
+                    "/" .. tostring(max_iter) ..
+                    " need_pass2=" .. tostring(need_pass2) ..
+                    " relaxed=" .. tostring(factory.relaxed_products ~= nil) ..
+                    " neg=[" .. table.concat(neg_parts, ", ") .. "]" ..
+                    " constraints=[" .. table.concat(eq_parts, "; ") .. "]")
+            end
 
             for _, machine in pairs(factory.machine_map) do
                 local recipe_name = machine.recipe_name

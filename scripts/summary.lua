@@ -77,6 +77,169 @@ local function format_power(value)
     return luautil.format_number(math.floor(value + 0.5), true) .. "W"
 end
 
+---@param key string
+---@return number?
+local function get_energy_fuel_value(key)
+    local item_name = string.match(key, "^item/(.+)$")
+    if item_name then
+        local item_proto = prototypes.item[item_name]
+        if item_proto and item_proto.fuel_value and item_proto.fuel_value > 0 then
+            return item_proto.fuel_value
+        end
+        return nil
+    end
+    local fluid_name = string.match(key, "^fluid/(.+)$")
+    if fluid_name then
+        local fluid_proto = prototypes.fluid[fluid_name]
+        if fluid_proto and fluid_proto.fuel_value and fluid_proto.fuel_value > 0 then
+            return fluid_proto.fuel_value
+        end
+        return nil
+    end
+    return nil
+end
+
+---@param value number
+---@return string
+local function format_quantity(value)
+    return string.format("%.3f", value)
+end
+
+---@param fluid_source LuaFluidEnergySourcePrototype
+---@param entity LuaEntity
+---@param fluid_proto LuaFluidPrototype?
+---@return LuaFluidPrototype?
+---@return number?
+local function get_fluid_temp_and_proto(fluid_source, entity, fluid_proto)
+    local fluid_temp
+    local ok, fluidbox = pcall(function() return entity.fluidbox end)
+    if ok and fluidbox and #fluidbox > 0 then
+        for i = 1, #fluidbox do
+            local fluid = fluidbox[i]
+            if fluid and (not fluid_proto or fluid.name == fluid_proto.name) then
+                if not fluid_proto then
+                    fluid_proto = prototypes.fluid[fluid.name]
+                end
+                fluid_temp = fluid.temperature
+                break
+            end
+        end
+    else
+        local ok_count, count = pcall(function() return entity.fluids_count end)
+        if ok_count and count and count > 0 then
+            for i = 1, count do
+                local fluid = entity.get_fluid(i)
+                if fluid and (not fluid_proto or fluid.name == fluid_proto.name) then
+                    if not fluid_proto then
+                        fluid_proto = prototypes.fluid[fluid.name]
+                    end
+                    fluid_temp = fluid.temperature
+                    break
+                end
+            end
+        end
+    end
+    if fluid_temp and fluid_source.maximum_temperature then
+        fluid_temp = math.min(fluid_temp, fluid_source.maximum_temperature)
+    end
+    return fluid_proto, fluid_temp
+end
+
+---@param factory Factory
+---@param key string
+---@return number? theorical_qty
+---@return number? real_qty
+local function get_fluid_energy_quantities(factory, key)
+    if not factory.machines then return nil, nil end
+
+    local fluid_name = string.match(key, "^fluid/(.+)$")
+    local default_fluid_proto = fluid_name and prototypes.fluid[fluid_name] or nil
+
+    local total_theorical = 0
+    local total_real = 0
+    local has_quantity = false
+
+    for _, machine in pairs(factory.machines) do
+        local entity = machine.entity
+        if entity and entity.valid and machine.recipe_name then
+            local proto = entity.prototype
+            if proto.fluid_energy_source_prototype and Production.get_energy_key(proto, entity) == key then
+                local fluid_source = proto.fluid_energy_source_prototype
+                local energy_usage = proto.get_max_energy_usage(entity.quality)
+                local consumption = math.max(-0.8, entity.consumption_bonus)
+                local max_energy = energy_usage * (1 + consumption) * 60
+
+                if max_energy > 0 then
+                    local theorical_usage = machine.usage or 1
+                    local real_usage = 0
+                    if machine.produced_craft_s and machine.produced_craft_s > 0 and machine.craft_per_s then
+                        real_usage = math.max(0, math.min(1, machine.craft_per_s / machine.produced_craft_s))
+                    end
+                    local theorical_energy = max_energy * theorical_usage
+                    local real_energy = max_energy * real_usage
+
+                    local fluid_proto = (fluid_source.fluid_box and fluid_source.fluid_box.filter) or default_fluid_proto
+                    local fluid_temp
+                    fluid_proto, fluid_temp = get_fluid_temp_and_proto(fluid_source, entity, fluid_proto)
+
+                    local effectivity = fluid_source.effectivity or 1
+                    local machine_theorical_qty, machine_real_qty
+
+                    if fluid_source.burns_fluid then
+                        if fluid_proto and fluid_proto.fuel_value and fluid_proto.fuel_value > 0 and effectivity > 0 then
+                            local energy_per_unit = fluid_proto.fuel_value * effectivity
+                            machine_theorical_qty = theorical_energy / energy_per_unit
+                            machine_real_qty = real_energy / energy_per_unit
+                        end
+                    elseif fluid_source.fluid_usage_per_tick and fluid_source.fluid_usage_per_tick > 0 and not fluid_source.scale_fluid_usage then
+                        local max_fluid_s = fluid_source.fluid_usage_per_tick * 60 * (1 + consumption)
+                        machine_theorical_qty = max_fluid_s * theorical_usage
+                        machine_real_qty = max_fluid_s * real_usage
+                    elseif fluid_proto then
+                        local temp = fluid_temp
+                        if not temp or temp <= fluid_proto.default_temperature then
+                            if fluid_source.maximum_temperature
+                                and fluid_source.maximum_temperature > fluid_proto.default_temperature
+                                and fluid_source.maximum_temperature < fluid_proto.max_temperature then
+                                temp = fluid_source.maximum_temperature
+                            elseif fluid_source.fluid_usage_per_tick and fluid_source.fluid_usage_per_tick > 0 then
+                                local max_fluid_s = fluid_source.fluid_usage_per_tick * 60 * (1 + consumption)
+                                machine_theorical_qty = max_fluid_s * theorical_usage
+                                machine_real_qty = max_fluid_s * real_usage
+                            elseif fluid_proto.name == "steam" then
+                                temp = 165
+                            elseif fluid_proto.max_temperature > fluid_proto.default_temperature and fluid_proto.max_temperature < 10000 then
+                                temp = fluid_proto.max_temperature
+                            end
+                        end
+
+                        if not machine_theorical_qty and temp then
+                            local delta_t = temp - fluid_proto.default_temperature
+                            local heat_capacity = fluid_proto.heat_capacity
+                            if delta_t > 0 and heat_capacity and heat_capacity > 0 and effectivity > 0 then
+                                local energy_per_unit = delta_t * heat_capacity * effectivity
+                                machine_theorical_qty = theorical_energy / energy_per_unit
+                                machine_real_qty = real_energy / energy_per_unit
+                            end
+                        end
+                    end
+
+                    if machine_theorical_qty then
+                        total_theorical = total_theorical + machine_theorical_qty
+                        total_real = total_real + (machine_real_qty or 0)
+                        has_quantity = true
+                    end
+                end
+            end
+        end
+    end
+
+    if not has_quantity then
+        return nil, nil
+    end
+    return total_theorical, total_real
+end
+
 ---@param container LuaGuiElement
 ---@param factory Factory
 local function update_energy_table(container, factory)
@@ -86,7 +249,7 @@ local function update_energy_table(container, factory)
 
     local onlytheoric = factory.onlytheoric
 
-    ---@type { key: string, energy: number, real: number, formatted: string, real_formatted: string, color_bucket: integer }[]
+    ---@type { key: string, energy: number, real: number, formatted: string, real_formatted: string, qty_formatted: string?, qty_real_formatted: string?, color_bucket: integer }[]
     local energy_entries = {}
     if factory.energy_map then
         for key, energy in pairs(factory.energy_map) do
@@ -103,12 +266,24 @@ local function update_energy_table(container, factory)
                 else
                     color_bucket = 1
                 end
+                local fuel_value = get_energy_fuel_value(key)
+                local qty_theorical, qty_real
+                if fuel_value then
+                    qty_theorical = energy / fuel_value
+                    qty_real = real / fuel_value
+                elseif key == "fluid" or string.match(key, "^fluid/") then
+                    qty_theorical, qty_real = get_fluid_energy_quantities(factory, key)
+                end
+                local qty_formatted = qty_theorical and format_quantity(qty_theorical) or nil
+                local qty_real_formatted = qty_real and format_quantity(qty_real) or nil
                 table.insert(energy_entries, {
                     key = key,
                     energy = energy,
                     real = real,
                     formatted = format_power(energy),
                     real_formatted = format_power(real),
+                    qty_formatted = qty_formatted,
+                    qty_real_formatted = qty_real_formatted,
                     color_bucket = color_bucket
                 })
             end
@@ -133,9 +308,9 @@ local function update_energy_table(container, factory)
     local sig_parts = { onlytheoric and "T" or "R" }
     for _, entry in ipairs(energy_entries) do
         if onlytheoric then
-            table.insert(sig_parts, entry.key .. "=" .. entry.formatted)
+            table.insert(sig_parts, entry.key .. "=" .. entry.formatted .. ":" .. (entry.qty_formatted or ""))
         else
-            table.insert(sig_parts, entry.key .. "=" .. entry.real_formatted .. "/" .. entry.formatted .. ":" .. entry.color_bucket)
+            table.insert(sig_parts, entry.key .. "=" .. entry.real_formatted .. "/" .. entry.formatted .. ":" .. (entry.qty_real_formatted or "") .. "/" .. (entry.qty_formatted or "") .. ":" .. entry.color_bucket)
         end
     end
     local signature = table.concat(sig_parts, ";")
@@ -160,6 +335,13 @@ local function update_energy_table(container, factory)
     }
     header_value.style.minimal_width = value_w
     header_value.style.horizontal_align = "center"
+
+    local header_qty = energy_table.add {
+        type = "label",
+        caption = { prefix .. ".energy_quantity" }
+    }
+    header_qty.style.minimal_width = value_w
+    header_qty.style.horizontal_align = "center"
 
     local bucket_colors = {
         [0] = { 1, 0, 0, 1 },
@@ -224,13 +406,49 @@ local function update_energy_table(container, factory)
                 caption = entry.formatted
             }
         end
+
+        if entry.qty_formatted then
+            if onlytheoric then
+                local qty_label = energy_table.add {
+                    type = "label",
+                    caption = entry.qty_formatted
+                }
+                qty_label.style.horizontal_align = "center"
+            else
+                local qty_flow = energy_table.add {
+                    type = "flow",
+                    direction = "horizontal"
+                }
+                qty_flow.style.horizontal_align = "center"
+
+                local qty_real_label = qty_flow.add {
+                    type = "label",
+                    caption = entry.qty_real_formatted
+                }
+                qty_real_label.style.font_color = bucket_colors[entry.color_bucket]
+
+                qty_flow.add {
+                    type = "label",
+                    caption = " / "
+                }
+
+                qty_flow.add {
+                    type = "label",
+                    caption = entry.qty_formatted
+                }
+            end
+        else
+            energy_table.add {
+                type = "label",
+                caption = ""
+            }
+        end
     end
 end
 
 ---@param factory Factory
 ---@param inner_frame LuaGuiElement
 function Summary.create(factory, inner_frame)
-
     local solver = factory.solver
     local onlytheoric = factory.onlytheoric
     inner_frame.clear()
@@ -246,14 +464,14 @@ function Summary.create(factory, inner_frame)
         name = "title_table"
     }
 
-    local has4 = not (onlytheoric) or solver  
-    inner_frame.tags = {mode = "global"}
+    local has4 = not (onlytheoric) or solver
+    inner_frame.tags = { mode = "global" }
 
     if has4 then
-        element = info_table.add {type = "label"}
+        element = info_table.add { type = "label" }
         element.style.minimal_width = 30
 
-        element = info_table.add {type = "label", caption = {prefix .. ".rate"}}
+        element = info_table.add { type = "label", caption = { prefix .. ".rate" } }
         element.style.horizontal_align = "center"
         element.style.minimal_width = 3 * value_w
     end
@@ -261,23 +479,22 @@ function Summary.create(factory, inner_frame)
     local summary_table = inner_frame.add {
         type = "table",
         direction = "vertical",
-        column_count = 3 + (has4 and 1 or 0),
+        column_count = 4 + (has4 and 1 or 0),
         name = "summary_table"
     }
     summary_table.vertical_centering = false
     summary_table.draw_horizontal_line_after_headers = true
 
     -- Headers
-    local element = summary_table.add {type = "label"}
+    local element = summary_table.add { type = "label" }
 
     ---@param name string
     ---@param w integer?
     local function add_label(name, w)
-
         if not w then w = value_w end
         local element = summary_table.add {
             type = "label",
-            caption = {prefix .. "." .. name}
+            caption = { prefix .. "." .. name }
         }
 
         element.style.minimal_width = w
@@ -286,6 +503,7 @@ function Summary.create(factory, inner_frame)
 
     add_label("produced_rate")
     add_label("consumed_rate")
+    add_label("net_rate", usage_w)
     if has4 then add_label("usage", usage_w) end
 
     local function add_empty_slot(name)
@@ -298,12 +516,12 @@ function Summary.create(factory, inner_frame)
 
         local label
         if not onlytheoric then
-            label = flow.add {type = "label", name = "real"}
+            label = flow.add { type = "label", name = "real" }
             label.style.horizontal_align = "right"
             label.style.minimal_width = (value_w - 5) / 2
-            label = flow.add {type = "label", caption = "/", name = "separator"}
+            label = flow.add { type = "label", caption = "/", name = "separator" }
         end
-        label = flow.add {type = "label", name = "theorical"}
+        label = flow.add { type = "label", name = "theorical" }
         if onlytheoric then
             label.style.horizontal_align = "center"
             label.style.minimal_width = value_w
@@ -316,10 +534,9 @@ function Summary.create(factory, inner_frame)
 
     ---@param p {product:string, label:string}
     local function add_slot(p)
-
         local label = ""
 
-        local flow = summary_table.add {type = "flow", direction = "horizontal"}
+        local flow = summary_table.add { type = "flow", direction = "horizontal" }
 
         local sprite_name = commons.get_sprite_name(p.product)
         local button = flow.add {
@@ -329,17 +546,23 @@ function Summary.create(factory, inner_frame)
             tooltip = p.label,
             style = prefix .. "_button_default"
         }
-        button.tags = {product = p.product}
+        button.tags = { product = p.product }
         button.style.left_margin = 10
         flow.add {
-            type="sprite",
-            sprite=prefix .. "-unlink",
+            type = "sprite",
+            sprite = prefix .. "-unlink",
             name = "sprite.unlink",
             visible = (factory.free_products and factory.free_products[p.product]) or false
         }
 
         add_empty_slot(p.product .. "/produced")
         add_empty_slot(p.product .. "/consumed")
+        local net_label = summary_table.add {
+            type = "label",
+            name = p.product .. "/net"
+        }
+        net_label.style.minimal_width = usage_w
+        net_label.style.horizontal_align = "center"
         if not (onlytheoric) or solver then
             local label = summary_table.add {
                 type = "label",
@@ -351,22 +574,22 @@ function Summary.create(factory, inner_frame)
     end
 
     local function add_to_list(list, product)
-        local label, _, proto  = get_product_name(product)
+        local label, _, proto = get_product_name(product)
         local order
-        order = proto.group.order .. "  " ..  proto.subgroup.order .. "  " .. proto.order
+        order                 = proto.group.order .. "  " .. proto.subgroup.order .. "  " .. proto.order
         table.insert(list, {
-            product=product,
-            order=order,
-            label=label
+            product = product,
+            order = order,
+            label = label
         })
     end
-    
+
     local produced = {}
     local intermediates = {}
     local consumed = {}
 
     for name, _ in pairs(factory.theorical_product_map) do
-        if not factory.theorical_ingredient_map[name] then 
+        if not factory.theorical_ingredient_map[name] then
             add_to_list(produced, name)
         else
             add_to_list(intermediates, name)
@@ -374,8 +597,8 @@ function Summary.create(factory, inner_frame)
     end
 
     for name, _ in pairs(factory.theorical_ingredient_map) do
-        if not factory.theorical_product_map[name] then 
-            add_to_list(consumed, name) 
+        if not factory.theorical_product_map[name] then
+            add_to_list(consumed, name)
         end
     end
 
@@ -388,20 +611,21 @@ function Summary.create(factory, inner_frame)
     table.sort(consumed, product_compare)
 
     local function table_inject(list)
-        for _,p in pairs(list) do
+        for _, p in pairs(list) do
             add_slot(p)
         end
     end
 
     local function table_sep()
-        summary_table.add { type="line"}
-        summary_table.add { type="line"}
-        summary_table.add { type="line"}
+        summary_table.add { type = "line" }
+        summary_table.add { type = "line" }
+        summary_table.add { type = "line" }
+        summary_table.add { type = "line" }
         if has4 then
-            summary_table.add { type="line"}
+            summary_table.add { type = "line" }
         end
     end
-    
+
     table_inject(produced)
     table_sep()
     table_inject(intermediates)
@@ -415,12 +639,13 @@ function Summary.create(factory, inner_frame)
     local energy_table = inner_frame.add {
         type = "table",
         direction = "vertical",
-        column_count = 2,
+        column_count = 3,
         name = "energy_table"
     }
     energy_table.vertical_centering = true
     energy_table.draw_horizontal_line_after_headers = true
     energy_table.style.column_alignments[2] = "middle-center"
+    energy_table.style.column_alignments[3] = "middle-center"
 
     update_energy_table(inner_frame, factory)
 end
@@ -451,12 +676,27 @@ function Summary.update(frame, factory)
 
         set_label_rate(name .. "/consumed", r_consume, t_consume)
         set_label_rate(name .. "/produced", r_produce, t_produce)
+        local net_label = summary_table[name .. "/net"]
+        if net_label then
+            local consume = factory.onlytheoric and t_consume or r_consume
+            local produce = factory.onlytheoric and t_produce or r_produce
+            t_net = produce - consume
+            if (consume == 0 and produce > 0) or (produce == 0 and consume > 0) or
+                (consume > 0 and produce > 0 and math.abs(t_net) >= 0.001) then
+                net_label.caption = string.format("%.3f", t_net)
+                if t_net < 0 then
+                    net_label.style.font_color = { 1, 0, 0, 1 }
+                else
+                    net_label.style.font_color = { 0, 1, 0, 1 }
+                end
+            else
+                net_label.caption = ""
+            end
+        end
         if not (factory.onlytheoric) or solver then
-
             ---@type LuaGuiElement
             local label = summary_table[name .. "/usage"]
             if label then
-
                 local usage
                 if factory.onlytheoric then
                     if factory.usage_map then
@@ -468,9 +708,9 @@ function Summary.update(frame, factory)
                 if usage then
                     label.caption = string.format("%.1f", usage * 100) .. " %"
                     if usage >= 0.98 then
-                        label.style.font_color = {1, 1, 0}
+                        label.style.font_color = { 1, 1, 0 }
                     else
-                        label.style.font_color = {1, 1, 1}
+                        label.style.font_color = { 1, 1, 1 }
                     end
                 else
                     label.caption = ""
