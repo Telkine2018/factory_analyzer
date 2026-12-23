@@ -151,12 +151,16 @@ function ProductPanel.create(inner_frame, factory, product)
                 else
                     local item_name = string.match(machine.recipe_name, "^item/(.+)$")
                     local fluid_name = string.match(machine.recipe_name, "^fluid/(.+)$")
+                    local tech_name = string.match(machine.recipe_name, "^technology/(.+)$")
                     if item_name and prototypes.item[item_name] then
                         recipe_spec.elem_type = "item"
                         recipe_spec.item = item_name
                     elseif fluid_name and prototypes.fluid[fluid_name] then
                         recipe_spec.elem_type = "fluid"
                         recipe_spec.fluid = fluid_name
+                    elseif tech_name and prototypes.technology[tech_name] then
+                        recipe_spec.elem_type = "technology"
+                        recipe_spec.technology = tech_name
                     end
                 end
             end
@@ -224,7 +228,9 @@ local status_colors = {
     [defines.entity_status.full_output] = { 1, 1, 0, 1 },
     [defines.entity_status.item_ingredient_shortage] = { 1, 0.5, 0, 1 },
     [defines.entity_status.missing_required_fluid] = { 1, 0.5, 0, 1 },
-    [defines.entity_status.waiting_for_space_in_destination] = { 1, 1, 0, 1 }
+    [defines.entity_status.waiting_for_space_in_destination] = { 1, 1, 0, 1 },
+    [defines.entity_status.missing_science_packs] = { 1, 0.5, 0, 1 },
+    [defines.entity_status.no_research_in_progress] = { 1, 1, 1, 1 }
 }
 
 ---@param inner_frame LuaGuiElement

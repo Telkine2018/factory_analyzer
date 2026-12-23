@@ -2,6 +2,7 @@
 Version: 2.1.1
 Date: 23. 12. 2026.
   Features:
+    - Add processing of labs to compute science pack consumption and energy consumption using the current research
     - Add energy consumption table in Summary showing power (W) and fuel/fluid quantity per second by energy source (electric, heat, fluid, burner, void), comparing real vs. theoretical usage
     - Add net rate column (produced minus consumed) in Summary
     - Display recipe icon next to each machine in the Product panel

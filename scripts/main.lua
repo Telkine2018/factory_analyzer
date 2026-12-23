@@ -731,7 +731,7 @@ local function on_build(e)
 
     local type = entity.type
     if type ~= "assembling-machine" and type ~= "furnace" and type ~=
-        "mining-drill" then
+        "mining-drill" and type ~= "lab" then
         return
     end
 
@@ -785,10 +785,36 @@ local entity_destroyed_filter = {
     { filter = 'type', type = "assembling-machine" },
     { filter = 'type', type = "furnace" },
     { filter = 'type', type = "mining-drill" },
+    { filter = 'type', type = "lab" },
 }
 
 tools.on_event(defines.events.on_pre_player_mined_item, on_destroyed, entity_destroyed_filter)
 tools.on_event(defines.events.on_robot_pre_mined, on_destroyed, entity_destroyed_filter)
+
+---@param force LuaForce
+local function on_research_changed(force)
+    for _, player in pairs(game.players) do
+        if player.force_index == force.index then
+            local vars = tools.get_vars(player)
+            local factory = vars.factory
+            if factory then
+                factory.structure_change = true
+            end
+        end
+    end
+end
+
+tools.on_event(defines.events.on_research_started, function(evt)
+    on_research_changed(evt.research.force)
+end)
+
+tools.on_event(defines.events.on_research_finished, function(evt)
+    on_research_changed(evt.research.force)
+end)
+
+tools.on_event(defines.events.on_research_cancelled, function(evt)
+    on_research_changed(evt.force)
+end)
 
 
 tools.on_event(defines.events.on_gui_hover, ---@param e EventData.on_gui_hover
@@ -867,8 +893,10 @@ tools.on_named_event(prefix .. ".bgraph", defines.events.on_gui_click,
         local recipes = {}
         for _, machine in pairs(factory.machines) do
             local name = machine.recipe_name
-            local recipe = { name = name }
-            recipes[name] = recipe
+            if name then
+                local recipe = { name = name }
+                recipes[name] = recipe
+            end
         end
         config.recipes = recipes
 

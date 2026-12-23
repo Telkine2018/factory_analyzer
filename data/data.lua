@@ -15,14 +15,14 @@ local selection_tool = {
         border_color = { r=0, g=0, b=1 },
         cursor_box_type = "entity",
         mode = {"same-force", "any-entity" },
-        entity_type_filters = {"assembling-machine", "furnace", "mining-drill"}
+        entity_type_filters = {"assembling-machine", "furnace", "mining-drill", "lab"}
     },
     
     alt_select = {
         border_color = { r=0, g=0, b=1 },
         cursor_box_type = "entity",
         mode = {"same-force", "any-entity" },
-        alt_entity_type_filters = {"assembling-machine", "furnace", "mining-drill"}
+        alt_entity_type_filters = {"assembling-machine", "furnace", "mining-drill", "lab"}
     },
     
     flags = { "not-stackable", "only-in-cursor", "spawnable"},

@@ -417,6 +417,67 @@ function Production.load_structure(factory, entities)
                 machine.reqenergy = machine.energy_usage * (1 + entity.consumption_bonus)
                 machine.produced_craft_s = machine.theorical_craft_s * (machine.productivity or 1)
                 machine.first_product_count = 1
+            elseif machine.type == "lab" then
+                local prototype = entity.prototype
+                local current_research = entity.force.current_research
+                machine.theorical_craft_s = 0
+                machine.produced_craft_s = nil
+                machine.ingredients = {}
+                machine.ingredients_info = {}
+                machine.products = {}
+                machine.product_infos = {}
+
+                local can_research = false
+                if current_research and current_research.research_unit_energy and current_research.research_unit_energy > 0 then
+                    local lab_inputs = {}
+                    if prototype.lab_inputs then
+                        for _, input_name in pairs(prototype.lab_inputs) do
+                            lab_inputs[input_name] = true
+                        end
+                    end
+                    can_research = true
+                    for _, ingredient in ipairs(current_research.research_unit_ingredients) do
+                        if not lab_inputs[ingredient.name] then
+                            can_research = false
+                            break
+                        end
+                    end
+                end
+
+                if can_research then
+                    ---@cast current_research -nil
+                    local base_speed = prototype.get_researching_speed(entity.quality) or 1
+                    local speed_multiplier = math.max(0.2, 1 + entity.speed_bonus) * (1 + entity.force.laboratory_speed_modifier)
+                    local effective_speed = base_speed * speed_multiplier
+                    local unit_time_s = current_research.research_unit_energy / 60
+
+                    machine.theorical_craft_s = effective_speed / unit_time_s
+                    machine.recipe_name = "technology/" .. current_research.name
+
+                    local productivity_bonus = entity.productivity_bonus + entity.force.laboratory_productivity_bonus
+                    machine.productivity = 1 + productivity_bonus
+                    machine.produced_craft_s = machine.theorical_craft_s * machine.productivity
+
+                    local drain_rate = (prototype.science_pack_drain_rate_percent or 100) / 100
+                    local ingredients = {}
+                    for _, ingredient in ipairs(current_research.research_unit_ingredients) do
+                        local amount = ingredient.amount * drain_rate
+                        local type = ingredient.type or "item"
+                        local product_name = type .. "/" .. ingredient.name
+                        ingredients[product_name] = amount
+                        table.insert(machine.ingredients_info, {
+                            name = ingredient.name,
+                            type = type,
+                            amount = amount
+                        })
+                        local old_count = ingredient_map[product_name] or 0
+                        ingredient_map[product_name] = old_count + amount * machine.theorical_craft_s
+                    end
+                    machine.ingredients = ingredients
+                end
+
+                machine.energy_usage = prototype.get_max_energy_usage(entity.quality)
+                machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
             end
             if previous_recipe ~= machine.recipe_name then
                 factory.structure_change = true
@@ -666,6 +727,35 @@ function Production.compute_production(factory, full)
                     machine.crafting_progress = crafting_progress
                     machine.bonus_progress = bonus_progress
                 end
+            elseif machine.type == "lab" then
+                local status = entity.status
+                local energy = 0
+                machine.missing_product = nil
+                machine.full_output_product = nil
+                if status == defines.entity_status.working or status == defines.entity_status.low_power then
+                    energy = entity.energy
+                elseif status == defines.entity_status.missing_science_packs then
+                    local inv = entity.get_inventory(defines.inventory.lab_input)
+                    if inv and inv.valid then
+                        for name, _ in pairs(machine.ingredients) do
+                            local item_name = string.match(name, "^item/(.+)$")
+                            if item_name and inv.get_item_count(item_name) < 1 then
+                                machine.missing_product = name
+                                break
+                            end
+                        end
+                    end
+                end
+
+                local max_energy_usage = entity.prototype.get_max_energy_usage(entity.quality)
+                machine.reqenergy = max_energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
+                local usage = 0
+                if machine.reqenergy > 0 then
+                    usage = math.min(machine.reqenergy, energy) / machine.reqenergy
+                elseif status == defines.entity_status.working then
+                    usage = 1
+                end
+                craft_per_s = machine.produced_craft_s * usage
             else -- drill
                 local status = entity.status
                 local energy = 0
