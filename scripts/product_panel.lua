@@ -222,26 +222,69 @@ end
 local status_names = {}
 for name, value in pairs(defines.entity_status) do status_names[value] = name end
 
-local status_colors = {
-    [defines.entity_status.working] = { 0, 1, 0, 1 },
-    [defines.entity_status.normal] = { 0, 1, 0, 1 },
-    [defines.entity_status.no_power] = { 1, 0, 0, 1 },
-    [defines.entity_status.low_power] = { 1, 0, 0, 1 },
-    [defines.entity_status.no_fuel] = { 1, 0, 0, 1 },
-    [defines.entity_status.disabled_by_script] = { 1, 0, 0, 1 },
-    [defines.entity_status.disabled_by_control_behavior] = { 1, 0, 0, 1 },
-    [defines.entity_status.marked_for_deconstruction] = { 1, 0, 0, 1 },
-    [defines.entity_status.no_recipe] = { 1, 1, 1, 1 },
-    [defines.entity_status.no_ingredients] = { 1, 0.5, 0, 1 },
-    [defines.entity_status.no_minable_resources] = { 1, 0.5, 0, 1 },
-    [defines.entity_status.fluid_ingredient_shortage] = { 1, 0.5, 0, 1 },
-    [defines.entity_status.full_output] = { 1, 1, 0, 1 },
-    [defines.entity_status.item_ingredient_shortage] = { 1, 0.5, 0, 1 },
-    [defines.entity_status.missing_required_fluid] = { 1, 0.5, 0, 1 },
-    [defines.entity_status.waiting_for_space_in_destination] = { 1, 1, 0, 1 },
-    [defines.entity_status.missing_science_packs] = { 1, 0.5, 0, 1 },
-    [defines.entity_status.no_research_in_progress] = { 1, 1, 1, 1 }
-}
+local status_colors = {}
+local green = { 0, 1, 0, 1 }
+local red = { 1, 0, 0, 1 }
+local orange = { 1, 0.5, 0, 1 }
+local yellow = { 1, 1, 0, 1 }
+local white = { 1, 1, 1, 1 }
+
+local function set_status_color(key, color)
+    local id = defines.entity_status[key]
+    if id then status_colors[id] = color end
+end
+
+set_status_color("working", green)
+set_status_color("normal", green)
+set_status_color("charging", green)
+set_status_color("discharging", green)
+set_status_color("fully_charged", green)
+set_status_color("preparing_rocket_for_launch", green)
+set_status_color("launching_rocket", green)
+
+set_status_color("no_power", red)
+set_status_color("low_power", red)
+set_status_color("no_fuel", red)
+set_status_color("no_food", red)
+set_status_color("no_nutrients", red)
+set_status_color("disabled_by_script", red)
+set_status_color("disabled_by_control_behavior", red)
+set_status_color("disabled", red)
+set_status_color("marked_for_deconstruction", red)
+set_status_color("not_plugged_in_electric_network", red)
+set_status_color("broken", red)
+set_status_color("frozen", red)
+set_status_color("pipeline_overextended", red)
+set_status_color("input_fluid_too_cold", red)
+set_status_color("input_fluid_too_hot", red)
+set_status_color("recipe_not_researched", red)
+
+set_status_color("no_recipe", white)
+set_status_color("no_research_in_progress", white)
+set_status_color("paused", white)
+set_status_color("turned_off_during_daytime", white)
+set_status_color("waiting_for_plants_to_grow", white)
+
+set_status_color("no_ingredients", orange)
+set_status_color("no_minable_resources", orange)
+set_status_color("fluid_ingredient_shortage", orange)
+set_status_color("no_input_fluid", orange)
+set_status_color("low_input_fluid", orange)
+set_status_color("low_temperature", orange)
+set_status_color("item_ingredient_shortage", orange)
+set_status_color("missing_required_fluid", orange)
+set_status_color("missing_science_packs", orange)
+set_status_color("waiting_for_source_items", orange)
+set_status_color("waiting_for_more_items", orange)
+set_status_color("no_spot_seedable_by_inputs", orange)
+
+set_status_color("full_output", yellow)
+set_status_color("not_enough_space_in_output", yellow)
+set_status_color("full_burnt_result_output", yellow)
+set_status_color("fluid_production_overload", yellow)
+set_status_color("waiting_for_space_in_destination", yellow)
+set_status_color("waiting_to_launch_rocket", yellow)
+set_status_color("waiting_for_space_in_platform_hub", yellow)
 
 ---@param inner_frame LuaGuiElement
 ---@param factory Factory

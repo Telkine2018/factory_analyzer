@@ -733,6 +733,7 @@ local supported_types = {
     ["reactor"] = true,
     ["fusion-reactor"] = true,
     ["fusion-generator"] = true,
+    ["solar-panel"] = true,
 }
 
 ---@param e (EventData.on_built_entity | EventData.script_raised_built)
@@ -807,6 +808,7 @@ local entity_destroyed_filter = {
     { filter = 'type', type = "reactor" },
     { filter = 'type', type = "fusion-reactor" },
     { filter = 'type', type = "fusion-generator" },
+    { filter = 'type', type = "solar-panel" },
 }
 
 tools.on_event(defines.events.on_pre_player_mined_item, on_destroyed, entity_destroyed_filter)
@@ -872,13 +874,8 @@ tools.on_event(defines.events.on_gui_hover, ---@param e EventData.on_gui_hover
         end
         theorical = theorical * machine.usage
 
-        local icon_tag
-        if signal.type == "utility" then
-            local sprite = commons.get_sprite_name(product)
-            icon_tag = sprite ~= "" and ("[img=" .. sprite .. "]") or ""
-        else
-            icon_tag = "[" .. signal.type .. "=" .. commons.get_sprite_name(signal.name) .. "]"
-        end
+        local sprite = commons.get_sprite_name(product)
+        local icon_tag = sprite ~= "" and ("[img=" .. sprite .. "]") or ""
 
         local unit_suffix = commons.get_energy_unit(product, "/s") or ""
         local tooltip = {

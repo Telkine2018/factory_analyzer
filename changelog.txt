@@ -2,7 +2,7 @@
 Version: 2.1.1
 Date: 23. 12. 2026.
   Features:
-    - Add support for rocket-silo, offshore-pump, agricultural-tower, boiler, generator, reactor, fusion-reactor, and fusion-generator prototypes
+    - Add support for rocket-silo, offshore-pump, agricultural-tower, boiler, generator, reactor, fusion-reactor, fusion-generator, and solar-panel prototypes
     - Treat electricity (MW / MJ) and heat (MW / MJ) as producible/consumable resources across Summary, Product panel, entity overlays, and solver
     - Add processing of labs to compute science pack consumption and energy consumption using the current research
     - Add energy consumption table in Summary showing power (W) and fuel/fluid quantity per second by energy source (electric, heat, fluid, burner, void), comparing real vs. theoretical usage

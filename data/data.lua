@@ -18,7 +18,8 @@ local selection_tool = {
         entity_type_filters = {
             "assembling-machine", "furnace", "mining-drill", "lab",
             "rocket-silo", "offshore-pump", "agricultural-tower",
-            "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator"
+            "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator",
+            "solar-panel"
         }
     },
     
@@ -29,7 +30,8 @@ local selection_tool = {
         entity_type_filters = {
             "assembling-machine", "furnace", "mining-drill", "lab",
             "rocket-silo", "offshore-pump", "agricultural-tower",
-            "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator"
+            "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator",
+            "solar-panel"
         }
     },
     

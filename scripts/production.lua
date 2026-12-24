@@ -907,6 +907,40 @@ function Production.load_structure(factory, entities)
                 end
                 machine.energy_usage = 0
                 machine.reqenergy = 0
+            elseif machine.type == "solar-panel" then
+                local prototype = entity.prototype
+                local surface = entity.surface
+                local max_energy_s = (prototype.get_max_energy_production(entity.quality) or 0) * 60
+                local solar_prop = prototype.solar_panel_solar_coefficient_property
+                local solar_pct = solar_prop and surface.get_property(solar_prop) or 100
+                local surface_mult = (solar_pct / 100) * (surface.solar_power_multiplier or 1)
+                local day_perf = prototype.solar_panel_performance_at_day or 1
+                local night_perf = prototype.solar_panel_performance_at_night or 0
+
+                local avg_perf
+                if surface.always_day or surface.ticks_per_day == 0 then
+                    avg_perf = day_perf
+                else
+                    local dusk = surface.dusk
+                    local evening = surface.evening
+                    local morning = surface.morning
+                    local dawn = surface.dawn
+                    local day_time = (1 - dawn) + dusk
+                    local twilight_time = (evening - dusk) + (dawn - morning)
+                    local night_time = morning - evening
+                    avg_perf = (day_time + 0.5 * twilight_time) * day_perf + (night_time + 0.5 * twilight_time) * night_perf
+                end
+
+                local power_s = max_energy_s * surface_mult * avg_perf
+                if power_s > 0 then
+                    machine.recipe_name = "utility/electricity_icon"
+                    machine.max_power_s = power_s
+                    set_fixed_io(machine, ingredient_map, product_map, {}, {
+                        { name = "electricity_icon", type = "utility", amount = power_s / 1e6 }
+                    })
+                end
+                machine.energy_usage = 0
+                machine.reqenergy = 0
             end
             if previous_recipe ~= machine.recipe_name then
                 factory.structure_change = true
@@ -1193,6 +1227,39 @@ function Production.compute_production(factory, full)
                 local max_p = machine.max_power_s or 0
                 local gen_s = (entity.energy_generated_last_tick or 0) * 60
                 local usage = max_p > 0 and math.min(1, gen_s / max_p) or 0
+                craft_per_s = (machine.produced_craft_s or 1) * usage
+            elseif machine.type == "solar-panel" then
+                machine.missing_product = nil
+                machine.full_output_product = nil
+                local avg_p = machine.max_power_s or 0
+                local gen_s
+                local ok, last_tick = pcall(function() return entity.energy_generated_last_tick end)
+                if ok and last_tick then
+                    gen_s = last_tick * 60
+                else
+                    local prototype = entity.prototype
+                    local surface = entity.surface
+                    local max_energy_s = (prototype.get_max_energy_production(entity.quality) or 0) * 60
+                    local solar_prop = prototype.solar_panel_solar_coefficient_property
+                    local solar_pct = solar_prop and surface.get_property(solar_prop) or 100
+                    local surface_mult = (solar_pct / 100) * (surface.solar_power_multiplier or 1)
+                    local day_perf = prototype.solar_panel_performance_at_day or 1
+                    local night_perf = prototype.solar_panel_performance_at_night or 0
+                    local factor = 1
+                    if not surface.always_day and surface.ticks_per_day > 0 then
+                        local t = surface.daytime
+                        local dusk, evening, morning, dawn = surface.dusk, surface.evening, surface.morning, surface.dawn
+                        if t >= evening and t <= morning then
+                            factor = 0
+                        elseif t > dusk and t < evening then
+                            factor = 1 - (t - dusk) / (evening - dusk)
+                        elseif t > morning and t < dawn then
+                            factor = (t - morning) / (dawn - morning)
+                        end
+                    end
+                    gen_s = max_energy_s * surface_mult * (night_perf + factor * (day_perf - night_perf))
+                end
+                local usage = avg_p > 0 and (gen_s / avg_p) or 0
                 craft_per_s = (machine.produced_craft_s or 1) * usage
             elseif machine.type == "offshore-pump" or machine.type == "boiler" or machine.type == "reactor" or machine.type == "fusion-reactor" or machine.type == "agricultural-tower" then
                 local status = entity.status
