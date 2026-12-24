@@ -114,6 +114,123 @@ local function compute_energy_map(factory)
     factory.energy_map = energy_map
 end
 
+---@param entity LuaEntity
+---@return string?
+local function get_fluid_fuel_name(entity)
+    local fluid_source = entity.prototype.fluid_energy_source_prototype
+    if not fluid_source then return nil end
+    local filter = fluid_source.fluid_box and fluid_source.fluid_box.filter
+    if filter then
+        return filter.name
+    end
+    local caps = tools.entity_capabilities[entity.type]
+    if caps and caps.fluidbox then
+        local fluidbox = entity.fluidbox
+        if fluidbox and #fluidbox > 0 then
+            for i = 1, #fluidbox do
+                local fluid = fluidbox[i]
+                if fluid then
+                    local fluid_proto = prototypes.fluid[fluid.name]
+                    if fluid_proto and fluid_proto.fuel_value and fluid_proto.fuel_value > 0 then
+                        return fluid.name
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+---@param entity LuaEntity
+---@param machine Machine?
+---@return string? pollutant_name
+---@return number active_pollution
+---@return number passive_pollution
+local function get_machine_pollution(entity, machine)
+    local surface = entity.surface
+    local pollutant_type = surface and surface.pollutant_type
+    if not pollutant_type then return nil, 0, 0 end
+    local pollutant_name = pollutant_type.name
+
+    local proto = entity.prototype
+    if entity.type == "boiler" and proto.heat_energy_source_prototype then
+        return nil, 0, 0
+    end
+
+    local passive_pollution = 0
+    if proto.emissions_per_second and proto.emissions_per_second[pollutant_name] then
+        passive_pollution = proto.emissions_per_second[pollutant_name]
+    end
+
+    local energy_source = proto.electric_energy_source_prototype
+        or proto.burner_prototype
+        or proto.fluid_energy_source_prototype
+        or proto.heat_energy_source_prototype
+        or proto.void_energy_source_prototype
+
+    local active_pollution = 0
+    if energy_source and energy_source.emissions_per_joule then
+        local base_per_joule = energy_source.emissions_per_joule[pollutant_name]
+        if base_per_joule and base_per_joule ~= 0 then
+            local _, active_energy = get_machine_energy(entity, machine)
+            if active_energy > 0 then
+                local caps = tools.entity_capabilities[entity.type]
+                local pol = (caps and caps.effects) and entity.pollution_bonus or 0
+                local pollution_mult = 1 + math.max(-0.8, pol or 0)
+
+                local recipe_mult = 1
+                if machine and machine.recipe_name and
+                    (entity.type == "assembling-machine" or entity.type == "furnace" or entity.type == "rocket-silo") then
+                    local recipe_proto = prototypes.recipe[machine.recipe_name]
+                    if recipe_proto and recipe_proto.emissions_multiplier then
+                        recipe_mult = recipe_proto.emissions_multiplier
+                    end
+                end
+
+                local fuel_mult = 1
+                if proto.burner_prototype then
+                    local fuel_name = get_burner_fuel_name(entity)
+                    local item_proto = fuel_name and prototypes.item[fuel_name]
+                    if item_proto and item_proto.fuel_emissions_multiplier then
+                        fuel_mult = item_proto.fuel_emissions_multiplier
+                    end
+                elseif proto.fluid_energy_source_prototype and proto.fluid_energy_source_prototype.burns_fluid then
+                    local fluid_name = get_fluid_fuel_name(entity)
+                    local fluid_proto = fluid_name and prototypes.fluid[fluid_name]
+                    if fluid_proto and fluid_proto.emissions_multiplier then
+                        fuel_mult = fluid_proto.emissions_multiplier
+                    end
+                end
+
+                active_pollution = base_per_joule * active_energy * pollution_mult * recipe_mult * fuel_mult
+            end
+        end
+    end
+
+    if active_pollution == 0 and passive_pollution == 0 then
+        return nil, 0, 0
+    end
+    return pollutant_name, active_pollution, passive_pollution
+end
+
+---@param factory Factory
+local function compute_pollution_map(factory)
+    local pollution_map = {}
+    for _, machine in pairs(factory.machines) do
+        local entity = machine.entity
+        if entity.valid and machine.recipe_name then
+            local pollutant_name, active_pollution, passive_pollution = get_machine_pollution(entity, machine)
+            if pollutant_name then
+                local pollution = active_pollution * (machine.usage or 1) + passive_pollution
+                if pollution ~= 0 then
+                    pollution_map[pollutant_name] = (pollution_map[pollutant_name] or 0) + pollution
+                end
+            end
+        end
+    end
+    factory.pollution_map = pollution_map
+end
+
 ---@param factory Factory
 ---@param entity LuaEntity
 ---@return Machine
@@ -175,17 +292,20 @@ end
 ---@return string? fluid_name
 ---@return number? temperature
 local function get_fluid_from_box(entity, fb_index, fb_proto)
-    local fluidbox = entity.fluidbox
-    if fluidbox and fb_index <= #fluidbox then
-        local fluid = fluidbox[fb_index]
-        if fluid then
-            return fluid.name, fluid.temperature
+    local caps = tools.entity_capabilities[entity.type]
+    if caps and caps.fluidbox then
+        local fluidbox = entity.fluidbox
+        if fluidbox and fb_index <= #fluidbox then
+            local fluid = fluidbox[fb_index]
+            if fluid then
+                return fluid.name, fluid.temperature
+            end
+            local filter = fluidbox.get_filter(fb_index)
+            if filter and filter.name then
+                return filter.name, nil
+            end
         end
-        local filter = fluidbox.get_filter(fb_index)
-        if filter and filter.name then
-            return filter.name, nil
-        end
-    else
+    elseif caps and caps.fluids_count then
         local count = entity.fluids_count
         if count and fb_index <= count then
             local fluid = entity.get_fluid(fb_index)
@@ -288,7 +408,7 @@ local function collect_damage_from_effects(effects, dmg_map, mult, visited)
             if dmg_type and amount > 0 then
                 dmg_map[dmg_type] = (dmg_map[dmg_type] or 0) + amount * eff_mult
             end
-        elseif effect.type == "nested-result" and effect.action then
+        elseif (effect.type == "nested-result" or effect.type == nil) and effect.action then
             collect_damage_from_trigger(effect.action, dmg_map, eff_mult, visited)
         end
     end
@@ -1255,6 +1375,7 @@ function Production.load_structure(factory, entities)
     factory.theorical_ingredient_map = ingredient_map
     if factory.solver then Production.solve(factory) end
     compute_energy_map(factory)
+    compute_pollution_map(factory)
     return factory
 end
 
@@ -1308,6 +1429,8 @@ function Production.new_factory()
         real_product_map = {},
         energy_map = {},
         real_energy_map = {},
+        pollution_map = {},
+        real_pollution_map = {},
         tick = nil,
         free_products = {}
     }
@@ -1335,15 +1458,19 @@ function Production.compute_production(factory, full)
 
     if not factory.last_update then factory.last_update = current_tick end
 
-    local real_product_map, real_ingredient_map, energy_map, real_energy_map
+    local real_product_map, real_ingredient_map, energy_map, real_energy_map, pollution_map, real_pollution_map
     real_product_map = {}
     real_ingredient_map = {}
     energy_map = {}
     real_energy_map = {}
+    pollution_map = {}
+    real_pollution_map = {}
     factory.real_product_map = real_product_map
     factory.real_ingredient_map = real_ingredient_map
     factory.energy_map = energy_map
     factory.real_energy_map = real_energy_map
+    factory.pollution_map = pollution_map
+    factory.real_pollution_map = real_pollution_map
 
     local saved = not full or not previous_tick
     for i = #machines, 1, -1 do
@@ -1590,17 +1717,28 @@ function Production.compute_production(factory, full)
                 craft_per_s = machine.theorical_craft_s * machine.productivity * usage
             end
             machine.craft_per_s = craft_per_s
+            local real_usage = 0
+            if machine.produced_craft_s and machine.produced_craft_s > 0 then
+                real_usage = math.max(0, math.min(1, craft_per_s / machine.produced_craft_s))
+            end
             local energy_key, max_energy, drain_energy = get_machine_energy(entity, machine)
             if energy_key and (max_energy > 0 or drain_energy > 0) then
                 local theorical_energy = max_energy * (machine.usage or 1) + drain_energy
                 energy_map[energy_key] = (energy_map[energy_key] or 0) + theorical_energy
-                local real_usage = 0
-                if machine.produced_craft_s and machine.produced_craft_s > 0 then
-                    real_usage = math.max(0, math.min(1, craft_per_s / machine.produced_craft_s))
-                end
                 local real_energy = max_energy * real_usage + drain_energy
                 if real_energy > 0 then
                     real_energy_map[energy_key] = (real_energy_map[energy_key] or 0) + real_energy
+                end
+            end
+            local pollutant_name, active_pollution, passive_pollution = get_machine_pollution(entity, machine)
+            if pollutant_name then
+                local theorical_pollution = active_pollution * (machine.usage or 1) + passive_pollution
+                if theorical_pollution ~= 0 then
+                    pollution_map[pollutant_name] = (pollution_map[pollutant_name] or 0) + theorical_pollution
+                end
+                local real_pollution = active_pollution * real_usage + passive_pollution
+                if real_pollution ~= 0 then
+                    real_pollution_map[pollutant_name] = (real_pollution_map[pollutant_name] or 0) + real_pollution
                 end
             end
             if machine.products then

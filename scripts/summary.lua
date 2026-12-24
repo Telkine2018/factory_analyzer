@@ -15,6 +15,7 @@ local button_with = commons.button_with
 local get_product_name = commons.get_product_name
 
 local Summary = {}
+local header_color = { 0, 1, 1, 1 }
 
 ---@param key string
 ---@return string?
@@ -112,21 +113,24 @@ end
 ---@return number?
 local function get_fluid_temp_and_proto(fluid_source, entity, fluid_proto)
     local fluid_temp
-    local ok, fluidbox = pcall(function() return entity.fluidbox end)
-    if ok and fluidbox and #fluidbox > 0 then
-        for i = 1, #fluidbox do
-            local fluid = fluidbox[i]
-            if fluid and (not fluid_proto or fluid.name == fluid_proto.name) then
-                if not fluid_proto then
-                    fluid_proto = prototypes.fluid[fluid.name]
+    local caps = tools.entity_capabilities[entity.type]
+    if caps and caps.fluidbox then
+        local fluidbox = entity.fluidbox
+        if fluidbox and #fluidbox > 0 then
+            for i = 1, #fluidbox do
+                local fluid = fluidbox[i]
+                if fluid and (not fluid_proto or fluid.name == fluid_proto.name) then
+                    if not fluid_proto then
+                        fluid_proto = prototypes.fluid[fluid.name]
+                    end
+                    fluid_temp = fluid.temperature
+                    break
                 end
-                fluid_temp = fluid.temperature
-                break
             end
         end
-    else
-        local ok_count, count = pcall(function() return entity.fluids_count end)
-        if ok_count and count and count > 0 then
+    elseif caps and caps.fluids_count then
+        local count = entity.fluids_count
+        if count and count > 0 then
             for i = 1, count do
                 local fluid = entity.get_fluid(i)
                 if fluid and (not fluid_proto or fluid.name == fluid_proto.name) then
@@ -240,6 +244,30 @@ local function get_fluid_energy_quantities(factory, key)
     return total_theorical, total_real
 end
 
+local bucket_colors = {
+    [0] = { 1, 0, 0, 1 },
+    [1] = { 1, 1, 0, 1 },
+    [2] = { 1, 1, 1, 1 },
+    [3] = { 0, 1, 0, 1 }
+}
+
+---@param real number
+---@param theorical number
+---@return integer
+local function get_color_bucket(real, theorical)
+    if theorical == 0 then return 2 end
+    local ratio = real / theorical
+    if ratio == 0 then
+        return 0
+    elseif ratio > 0.95 then
+        return 3
+    elseif ratio > 0.5 then
+        return 2
+    else
+        return 1
+    end
+end
+
 ---@param container LuaGuiElement
 ---@param factory Factory
 local function update_energy_table(container, factory)
@@ -255,17 +283,7 @@ local function update_energy_table(container, factory)
         for key, energy in pairs(factory.energy_map) do
             if energy > 0 then
                 local real = (factory.real_energy_map and factory.real_energy_map[key]) or 0
-                local ratio = real / energy
-                local color_bucket
-                if ratio == 0 then
-                    color_bucket = 0
-                elseif ratio > 0.95 then
-                    color_bucket = 3
-                elseif ratio > 0.5 then
-                    color_bucket = 2
-                else
-                    color_bucket = 1
-                end
+                local color_bucket = get_color_bucket(real, energy)
                 local fuel_value = get_energy_fuel_value(key)
                 local qty_theorical, qty_real
                 if fuel_value then
@@ -328,6 +346,7 @@ local function update_energy_table(container, factory)
         caption = { prefix .. ".energy_source" }
     }
     header_name.style.minimal_width = name_w
+    header_name.style.font_color = header_color
 
     local header_value = energy_table.add {
         type = "label",
@@ -335,6 +354,7 @@ local function update_energy_table(container, factory)
     }
     header_value.style.minimal_width = value_w
     header_value.style.horizontal_align = "center"
+    header_value.style.font_color = header_color
 
     local header_qty = energy_table.add {
         type = "label",
@@ -342,13 +362,7 @@ local function update_energy_table(container, factory)
     }
     header_qty.style.minimal_width = value_w
     header_qty.style.horizontal_align = "center"
-
-    local bucket_colors = {
-        [0] = { 1, 0, 0, 1 },
-        [1] = { 1, 1, 0, 1 },
-        [2] = { 1, 1, 1, 1 },
-        [3] = { 0, 1, 0, 1 }
-    }
+    header_qty.style.font_color = header_color
 
     for _, entry in ipairs(energy_entries) do
         local sprite, energy_label = get_energy_display(entry.key)
@@ -446,6 +460,182 @@ local function update_energy_table(container, factory)
     end
 end
 
+local pollution_sprite_candidates = {
+    pollution = { "utility/pollution_icon", "tooltip-category-pollution" },
+    spores = { "utility/spores_icon" }
+}
+
+---@param key string
+---@return string?
+---@return LocalisedString
+local function get_pollution_display(key)
+    local sprite
+    local candidates = pollution_sprite_candidates[key]
+    if candidates and helpers then
+        for _, candidate in ipairs(candidates) do
+            if helpers.is_valid_sprite_path(candidate) then
+                sprite = candidate
+                break
+            end
+        end
+    end
+    local pol_proto = prototypes.airborne_pollutant and prototypes.airborne_pollutant[key]
+    local label = pol_proto and pol_proto.localised_name or key
+    return sprite, label
+end
+
+---@param value number
+---@param unit_label string
+---@return string
+local function format_pollution(value, unit_label)
+    local abs_v = math.abs(value)
+    if abs_v < 2 then
+        return string.format("%.3f", value) .. unit_label
+    elseif abs_v < 100 then
+        return string.format("%.1f", value) .. unit_label
+    else
+        return string.format("%.0f", value) .. unit_label
+    end
+end
+
+---@param container LuaGuiElement
+---@param factory Factory
+local function update_pollution_table(container, factory)
+    local pollution_line = container["pollution_line"]
+    local pollution_table = container["pollution_table"]
+    if not pollution_table then return end
+
+    local onlytheoric = factory.onlytheoric
+    local unit_coef = factory.unit_coef or 1
+    local unit_label = factory.unit_label or "/s"
+
+    ---@type { key: string, pollution: number, real: number, formatted: string, real_formatted: string, color_bucket: integer }[]
+    local pollution_entries = {}
+    if factory.pollution_map then
+        for key, pollution in pairs(factory.pollution_map) do
+            if pollution ~= 0 then
+                local real = (factory.real_pollution_map and factory.real_pollution_map[key]) or 0
+                local theorical_val = pollution * unit_coef
+                local real_val = real * unit_coef
+                table.insert(pollution_entries, {
+                    key = key,
+                    pollution = theorical_val,
+                    real = real_val,
+                    formatted = format_pollution(theorical_val, unit_label),
+                    real_formatted = format_pollution(real_val, unit_label),
+                    color_bucket = get_color_bucket(real, pollution)
+                })
+            end
+        end
+    end
+
+    table.sort(pollution_entries, function(a, b)
+        if math.abs(a.pollution) ~= math.abs(b.pollution) then
+            return math.abs(a.pollution) > math.abs(b.pollution)
+        end
+        return a.key < b.key
+    end)
+
+    if #pollution_entries == 0 then
+        if pollution_line then pollution_line.visible = false end
+        pollution_table.visible = false
+        pollution_table.clear()
+        pollution_table.tags = { signature = "" }
+        return
+    end
+
+    local sig_parts = { onlytheoric and "T" or "R", unit_label }
+    for _, entry in ipairs(pollution_entries) do
+        if onlytheoric then
+            table.insert(sig_parts, entry.key .. "=" .. entry.formatted)
+        else
+            table.insert(sig_parts, entry.key .. "=" .. entry.real_formatted .. "/" .. entry.formatted .. ":" .. entry.color_bucket)
+        end
+    end
+    local signature = table.concat(sig_parts, ";")
+    if pollution_table.tags and pollution_table.tags.signature == signature then
+        return
+    end
+
+    if pollution_line then pollution_line.visible = true end
+    pollution_table.visible = true
+    pollution_table.clear()
+    pollution_table.tags = { signature = signature }
+
+    local header_name = pollution_table.add {
+        type = "label",
+        caption = { prefix .. ".pollution_source" }
+    }
+    header_name.style.minimal_width = name_w
+    header_name.style.font_color = header_color
+
+    local header_value = pollution_table.add {
+        type = "label",
+        caption = { prefix .. ".pollution_rate" }
+    }
+    header_value.style.minimal_width = value_w
+    header_value.style.horizontal_align = "center"
+    header_value.style.font_color = header_color
+
+    for _, entry in ipairs(pollution_entries) do
+        local sprite, pollution_label = get_pollution_display(entry.key)
+
+        local name_flow = pollution_table.add {
+            type = "flow",
+            direction = "horizontal"
+        }
+        name_flow.style.vertical_align = "center"
+        name_flow.style.minimal_width = name_w
+
+        if sprite and helpers.is_valid_sprite_path(sprite) then
+            local icon = name_flow.add {
+                type = "sprite",
+                sprite = sprite,
+                resize_to_sprite = false
+            }
+            icon.style.size = 20
+            icon.style.stretch_image_to_widget_size = true
+            icon.style.right_margin = 6
+        end
+
+        local name_label = name_flow.add {
+            type = "label",
+            caption = pollution_label
+        }
+        name_label.style.right_margin = 10
+
+        if onlytheoric then
+            local value_label = pollution_table.add {
+                type = "label",
+                caption = entry.formatted
+            }
+            value_label.style.horizontal_align = "center"
+        else
+            local value_flow = pollution_table.add {
+                type = "flow",
+                direction = "horizontal"
+            }
+            value_flow.style.horizontal_align = "center"
+
+            local real_label = value_flow.add {
+                type = "label",
+                caption = entry.real_formatted
+            }
+            real_label.style.font_color = bucket_colors[entry.color_bucket]
+
+            value_flow.add {
+                type = "label",
+                caption = " / "
+            }
+
+            value_flow.add {
+                type = "label",
+                caption = entry.formatted
+            }
+        end
+    end
+end
+
 ---@param factory Factory
 ---@param inner_frame LuaGuiElement
 function Summary.create(factory, inner_frame)
@@ -474,6 +664,7 @@ function Summary.create(factory, inner_frame)
         element = info_table.add { type = "label", caption = { prefix .. ".rate" } }
         element.style.horizontal_align = "center"
         element.style.minimal_width = 3 * value_w
+        element.style.font_color = header_color
     end
 
     local summary_table = inner_frame.add {
@@ -499,6 +690,7 @@ function Summary.create(factory, inner_frame)
 
         element.style.minimal_width = w
         element.style.horizontal_align = "center"
+        element.style.font_color = header_color
     end
 
     add_label("produced_rate")
@@ -639,8 +831,8 @@ function Summary.create(factory, inner_frame)
     table_inject(consumed)
 
     local energy_line = inner_frame.add { type = "line", name = "energy_line" }
-    energy_line.style.top_margin = 6
-    energy_line.style.bottom_margin = 2
+    energy_line.style.top_margin = 10
+    energy_line.style.bottom_margin = 10
 
     local energy_table = inner_frame.add {
         type = "table",
@@ -654,6 +846,22 @@ function Summary.create(factory, inner_frame)
     energy_table.style.column_alignments[3] = "middle-center"
 
     update_energy_table(inner_frame, factory)
+
+    local pollution_line = inner_frame.add { type = "line", name = "pollution_line" }
+    pollution_line.style.top_margin = 10
+    pollution_line.style.bottom_margin = 10
+
+    local pollution_table = inner_frame.add {
+        type = "table",
+        direction = "vertical",
+        column_count = 2,
+        name = "pollution_table"
+    }
+    pollution_table.vertical_centering = true
+    pollution_table.draw_horizontal_line_after_headers = true
+    pollution_table.style.column_alignments[2] = "middle-center"
+
+    update_pollution_table(inner_frame, factory)
 end
 
 ---@param frame LuaGuiElement
@@ -739,6 +947,7 @@ function Summary.update(frame, factory)
 
     if summary_table.parent then
         update_energy_table(summary_table.parent, factory)
+        update_pollution_table(summary_table.parent, factory)
     end
 end
 

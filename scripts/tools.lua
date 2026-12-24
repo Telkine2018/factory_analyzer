@@ -1204,26 +1204,28 @@ end
 ---@field energy_generated_last_tick? boolean
 ---@field turret_attack_modifier? boolean
 ---@field damage_dealt? boolean
+---@field fluidbox? boolean
+---@field fluids_count? boolean
 
 ---@type table<string, EntityCapabilities>
 tools.entity_capabilities = {
-    ["assembling-machine"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
-    ["furnace"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
-    ["rocket-silo"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
-    ["mining-drill"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["assembling-machine"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true, fluidbox = true },
+    ["furnace"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true, fluidbox = true },
+    ["rocket-silo"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true, fluidbox = true },
+    ["mining-drill"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true, fluidbox = true },
     ["lab"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
     ["beacon"] = { modules = true },
-    ["offshore-pump"] = { consumption_bonus = true },
+    ["offshore-pump"] = { consumption_bonus = true, fluids_count = true },
     ["agricultural-tower"] = { consumption_bonus = true },
-    ["boiler"] = { consumption_bonus = true },
+    ["boiler"] = { consumption_bonus = true, fluids_count = true },
     ["reactor"] = { consumption_bonus = true },
-    ["fusion-reactor"] = { consumption_bonus = true },
-    ["generator"] = { energy_generated_last_tick = true },
-    ["fusion-generator"] = { energy_generated_last_tick = true },
+    ["fusion-reactor"] = { consumption_bonus = true, fluids_count = true },
+    ["generator"] = { energy_generated_last_tick = true, fluids_count = true },
+    ["fusion-generator"] = { energy_generated_last_tick = true, fluids_count = true },
     ["solar-panel"] = {},
     ["ammo-turret"] = { turret_attack_modifier = true, damage_dealt = true },
     ["electric-turret"] = { turret_attack_modifier = true, damage_dealt = true },
-    ["fluid-turret"] = { turret_attack_modifier = true, damage_dealt = true },
+    ["fluid-turret"] = { turret_attack_modifier = true, damage_dealt = true, fluids_count = true },
     ["turret"] = { turret_attack_modifier = true, damage_dealt = true },
     ["artillery-turret"] = { damage_dealt = true },
 }
