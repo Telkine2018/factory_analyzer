@@ -322,7 +322,7 @@ function ProductPanel.create(inner_frame, factory, product)
             machine_button.style.right_margin = 2
 
             local recipe_button
-            if machine.recipe_name and string.match(machine.recipe_name, "^utility/") then
+            if machine.recipe_name and (string.match(machine.recipe_name, "^utility/") or string.match(machine.recipe_name, "^damage/")) then
                 recipe_button = label_flow.add {
                     type = "sprite-button",
                     sprite = commons.get_sprite_name(machine.recipe_name),
@@ -486,7 +486,7 @@ function ProductPanel.update(inner_frame, factory)
     local product_table = tools.get_child(inner_frame, "product_table")
     ---@cast product_table -nil
 
-    local unit_suffix = commons.get_energy_unit(product, factory.unit_label)
+    local unit_suffix = commons.get_rate_unit(product, factory.unit_label)
 
     local function set_label_rate(machine, field_name, real, theorical)
         local full_name = "m" .. machine.id .. "/" .. field_name

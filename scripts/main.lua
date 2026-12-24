@@ -734,6 +734,11 @@ local supported_types = {
     ["fusion-reactor"] = true,
     ["fusion-generator"] = true,
     ["solar-panel"] = true,
+    ["ammo-turret"] = true,
+    ["electric-turret"] = true,
+    ["fluid-turret"] = true,
+    ["artillery-turret"] = true,
+    ["turret"] = true,
 }
 
 ---@param e (EventData.on_built_entity | EventData.script_raised_built)
@@ -809,6 +814,11 @@ local entity_destroyed_filter = {
     { filter = 'type', type = "fusion-reactor" },
     { filter = 'type', type = "fusion-generator" },
     { filter = 'type', type = "solar-panel" },
+    { filter = 'type', type = "ammo-turret" },
+    { filter = 'type', type = "electric-turret" },
+    { filter = 'type', type = "fluid-turret" },
+    { filter = 'type', type = "artillery-turret" },
+    { filter = 'type', type = "turret" },
 }
 
 tools.on_event(defines.events.on_pre_player_mined_item, on_destroyed, entity_destroyed_filter)
@@ -877,7 +887,7 @@ tools.on_event(defines.events.on_gui_hover, ---@param e EventData.on_gui_hover
         local sprite = commons.get_sprite_name(product)
         local icon_tag = sprite ~= "" and ("[img=" .. sprite .. "]") or ""
 
-        local unit_suffix = commons.get_energy_unit(product, "/s") or ""
+        local unit_suffix = commons.get_rate_unit(product, "/s") or ""
         local tooltip = {
             format,
             string.format("%.3f", real) .. unit_suffix,

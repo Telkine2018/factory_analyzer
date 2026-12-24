@@ -29,6 +29,9 @@ local tools = require("scripts.tools")
 ---@field ingredients_info ProductInfo[]
 ---@field first_product_name string?
 ---@field first_product_count integer?
+---@field turret_active_energy number?
+---@field total_theorical_dps number?
+---@field damage_dealt number?
 
 ---@class ProductInfo
 ---@field name string

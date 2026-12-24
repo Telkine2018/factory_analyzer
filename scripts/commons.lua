@@ -26,6 +26,23 @@ function commons.png(name) return (commons.graphic_path):format(name) end
 
 local sprite_name_cache = {}
 
+local damage_sprite_candidates = {
+    physical = { "item/firearm-magazine", "utility/ammo_damage_modifier_icon" },
+    laser = { "item/laser-turret", "utility/laser_turret_shooting_speed_modifier_icon" },
+    fire = { "fluid/light-oil", "item/flamethrower-ammo", "utility/heat_icon" },
+    explosion = { "item/rocket", "item/explosives" },
+    electric = { "item/tesla-turret", "utility/electricity_icon" },
+    acid = { "fluid/sulfuric-acid" },
+    poison = { "item/poison-capsule" },
+    impact = { "item/railgun-ammo" }
+}
+
+local damage_fallback_candidates = {
+    "utility/ammo_damage_modifier_icon",
+    "utility/danger_icon",
+    "utility/warning_icon"
+}
+
 ---@param name string
 ---@return string
 function commons.get_sprite_name(name)
@@ -40,7 +57,24 @@ function commons.get_sprite_name(name)
         resolved = string.sub(resolved, 1, index - 1)
     end
     if helpers and not helpers.is_valid_sprite_path(resolved) then
-        if resolved == "utility/heat_icon" then
+        local damage_name = string.match(resolved, "^damage/(.+)$")
+        if damage_name then
+            local candidates = damage_sprite_candidates[damage_name]
+            if candidates then
+                for _, candidate in ipairs(candidates) do
+                    if helpers.is_valid_sprite_path(candidate) then
+                        sprite_name_cache[name] = candidate
+                        return candidate
+                    end
+                end
+            end
+            for _, candidate in ipairs(damage_fallback_candidates) do
+                if helpers.is_valid_sprite_path(candidate) then
+                    sprite_name_cache[name] = candidate
+                    return candidate
+                end
+            end
+        elseif resolved == "utility/heat_icon" then
             for _, candidate in ipairs({ "utility/heat_exchange_indication", "tooltip-category-heat", "item/heat-pipe", "utility/fuel_icon" }) do
                 if helpers.is_valid_sprite_path(candidate) then
                     resolved = candidate
@@ -98,6 +132,10 @@ function commons.get_product_name(product)
                 label = name
             end
         end
+    elseif signal.type == "damage" then
+        proto = prototypes.damage[name]
+        local dmg_label = proto and proto.localised_name or name
+        label = { prefix .. ".damage_dps", dmg_label }
     elseif signal.type == "utility" then
         if name == "electricity_icon" then
             label = { "", { prefix .. ".energy_electric" }, " (MJ)" }
@@ -119,6 +157,23 @@ function commons.get_energy_unit(product, unit_label)
             return " MW"
         end
         return " MJ" .. unit_label
+    end
+    return nil
+end
+
+---@param product string
+---@param unit_label string?
+---@return string?
+function commons.get_rate_unit(product, unit_label)
+    local energy_unit = commons.get_energy_unit(product, unit_label)
+    if energy_unit then
+        return energy_unit
+    end
+    if string.sub(product, 1, 7) == "damage/" then
+        if not unit_label or unit_label == "/s" then
+            return " DPS"
+        end
+        return " dmg" .. unit_label
     end
     return nil
 end

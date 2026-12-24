@@ -61,20 +61,35 @@ end
 
 Production.get_energy_key = get_energy_key
 
+local turret_types = {
+    ["ammo-turret"] = true,
+    ["electric-turret"] = true,
+    ["fluid-turret"] = true,
+    ["artillery-turret"] = true,
+    ["turret"] = true
+}
+
 ---@param entity LuaEntity
+---@param machine Machine?
 ---@return string?
 ---@return number active_energy
 ---@return number drain_energy
-local function get_machine_energy(entity)
+local function get_machine_energy(entity, machine)
     local proto = entity.prototype
     if entity.type == "boiler" and proto.heat_energy_source_prototype then
         return nil, 0, 0
     end
     local energy_key = get_energy_key(proto, entity)
     if not energy_key then return nil, 0, 0 end
-    local energy_usage = proto.get_max_energy_usage(entity.quality)
-    local consumption = math.max(-0.8, entity.consumption_bonus)
-    local active_energy = energy_usage * (1 + consumption) * 60
+    local active_energy
+    if turret_types[entity.type] then
+        active_energy = (machine and machine.turret_active_energy) or 0
+    else
+        local energy_usage = proto.get_max_energy_usage(entity.quality)
+        local ok_cons, cons = pcall(function() return entity.consumption_bonus end)
+        local consumption = (ok_cons and cons) and math.max(-0.8, cons) or 0
+        active_energy = energy_usage * (1 + consumption) * 60
+    end
     local drain_energy = 0
     if energy_key == "electric" and proto.electric_energy_source_prototype then
         drain_energy = (proto.electric_energy_source_prototype.drain or 0) * 60
@@ -88,7 +103,7 @@ local function compute_energy_map(factory)
     for _, machine in pairs(factory.machines) do
         local entity = machine.entity
         if entity.valid and machine.recipe_name then
-            local energy_key, active_energy, drain_energy = get_machine_energy(entity)
+            local energy_key, active_energy, drain_energy = get_machine_energy(entity, machine)
             if energy_key and (active_energy > 0 or drain_energy > 0) then
                 local energy = active_energy * (machine.usage or 1) + drain_energy
                 energy_map[energy_key] = (energy_map[energy_key] or 0) + energy
@@ -245,6 +260,225 @@ local function set_fixed_io(machine, ingredient_map, product_map, ingredients, p
         table.insert(machine.product_infos, info)
         product_map[key] = (product_map[key] or 0) + info.amount
     end
+end
+
+---@param val any
+---@return table[]
+local function as_list(val)
+    if not val then return {} end
+    if val.type ~= nil then
+        return { val }
+    end
+    return val
+end
+
+local collect_damage_from_trigger
+
+---@param effects any
+---@param dmg_map table<string, number>
+---@param mult number
+---@param visited table<string, boolean>
+local function collect_damage_from_effects(effects, dmg_map, mult, visited)
+    for _, effect in ipairs(as_list(effects)) do
+        local eff_mult = mult * (effect.repeat_count or 1)
+        if effect.type == "damage" and effect.damage then
+            local dmg_type = effect.damage.type
+            local amount = effect.damage.amount or 0
+            if dmg_type and amount > 0 then
+                dmg_map[dmg_type] = (dmg_map[dmg_type] or 0) + amount * eff_mult
+            end
+        elseif effect.type == "nested-result" and effect.action then
+            collect_damage_from_trigger(effect.action, dmg_map, eff_mult, visited)
+        end
+    end
+end
+
+---@param trigger any
+---@param dmg_map table<string, number>
+---@param mult number
+---@param visited table<string, boolean>
+collect_damage_from_trigger = function(trigger, dmg_map, mult, visited)
+    for _, trigger_item in ipairs(as_list(trigger)) do
+        local item_mult = mult * (trigger_item.repeat_count or 1)
+        for _, delivery in ipairs(as_list(trigger_item.action_delivery)) do
+            if delivery.target_effects then
+                collect_damage_from_effects(delivery.target_effects, dmg_map, item_mult, visited)
+            end
+            local d_type = delivery.type
+            if (d_type == "projectile" or d_type == "artillery") and delivery.projectile then
+                local proj_proto = prototypes.entity[delivery.projectile]
+                if proj_proto and not visited[proj_proto.name] then
+                    visited[proj_proto.name] = true
+                    if proj_proto.attack_result then
+                        collect_damage_from_trigger(proj_proto.attack_result, dmg_map, item_mult, visited)
+                    end
+                    if proj_proto.final_attack_result then
+                        collect_damage_from_trigger(proj_proto.final_attack_result, dmg_map, item_mult, visited)
+                    end
+                end
+            elseif d_type == "beam" and delivery.beam then
+                local beam_proto = prototypes.entity[delivery.beam]
+                if beam_proto and not visited[beam_proto.name] then
+                    visited[beam_proto.name] = true
+                    local beam_ticks = 1
+                    if delivery.duration and delivery.duration > 0 then
+                        local ok_di, di = pcall(function() return beam_proto.damage_interval end)
+                        if ok_di and di and di > 0 then
+                            beam_ticks = math.max(1, math.floor(delivery.duration / di))
+                        end
+                    end
+                    if beam_proto.attack_result then
+                        collect_damage_from_trigger(beam_proto.attack_result, dmg_map, item_mult * beam_ticks, visited)
+                    end
+                end
+            elseif d_type == "stream" and delivery.stream then
+                local stream_proto = prototypes.entity[delivery.stream]
+                if stream_proto and not visited[stream_proto.name] then
+                    visited[stream_proto.name] = true
+                    if stream_proto.attack_result then
+                        collect_damage_from_trigger(stream_proto.attack_result, dmg_map, item_mult, visited)
+                    end
+                end
+            elseif d_type == "chain" and delivery.chain then
+                local chain_proto = prototypes.entity[delivery.chain]
+                if chain_proto and not visited[chain_proto.name] then
+                    visited[chain_proto.name] = true
+                    if chain_proto.attack_result then
+                        collect_damage_from_trigger(chain_proto.attack_result, dmg_map, item_mult, visited)
+                    end
+                end
+            end
+        end
+    end
+end
+
+---@param entity LuaEntity
+---@return ProductInfo[]? ing_list
+---@return ProductInfo[]? prod_list
+---@return string? recipe_name
+---@return number active_energy
+---@return number total_dps
+local function get_turret_io(entity)
+    local proto = entity.prototype
+    local attack_params = proto.attack_parameters
+    if not attack_params and proto.indexed_guns and #proto.indexed_guns > 0 then
+        attack_params = proto.indexed_guns[1].attack_parameters
+    end
+    if not attack_params or not attack_params.cooldown or attack_params.cooldown <= 0 then
+        return nil, nil, nil, 0, 0
+    end
+
+    local ammo_type
+    local ammo_item
+    local magazine_size = 1
+    local fluid_name
+    local fluid_damage_mod = 1
+    local recipe_name
+
+    if entity.type == "ammo-turret" or entity.type == "artillery-turret" then
+        local inv_id = (entity.type == "artillery-turret")
+            and defines.inventory.artillery_turret_ammo
+            or defines.inventory.turret_ammo
+        local inv = entity.get_inventory(inv_id)
+        if inv and inv.valid then
+            for idx = 1, #inv do
+                local stack = inv[idx]
+                if stack.valid_for_read then
+                    ammo_item = prototypes.item[stack.name]
+                    break
+                end
+            end
+        end
+        if not ammo_item then
+            return nil, nil, nil, 0, 0
+        end
+        ammo_type = ammo_item.get_ammo_type("turret") or ammo_item.get_ammo_type()
+        magazine_size = (ammo_item.magazine_size and ammo_item.magazine_size > 0) and ammo_item.magazine_size or 1
+        recipe_name = "item/" .. ammo_item.name
+    elseif entity.type == "fluid-turret" then
+        ammo_type = attack_params.ammo_type
+        local fb_protos = proto.fluidbox_prototypes
+        fluid_name = get_fluid_from_box(entity, 1, fb_protos and fb_protos[1])
+        if not fluid_name and attack_params.fluids and #attack_params.fluids == 1 then
+            fluid_name = attack_params.fluids[1].type
+        end
+        if not fluid_name then
+            return nil, nil, nil, 0, 0
+        end
+        if attack_params.fluids then
+            for _, f in ipairs(attack_params.fluids) do
+                if f.type == fluid_name then
+                    fluid_damage_mod = f.damage_modifier or 1
+                    break
+                end
+            end
+        end
+        recipe_name = "fluid/" .. fluid_name
+    else
+        ammo_type = attack_params.ammo_type
+    end
+
+    if not ammo_type then
+        return nil, nil, nil, 0, 0
+    end
+
+    local ammo_category = ammo_type.category or (attack_params.ammo_categories and attack_params.ammo_categories[1])
+    local force = entity.force
+    local gun_speed_bonus = (ammo_category and force) and force.get_gun_speed_modifier(ammo_category) or 0
+    local shots_per_s = (60 / attack_params.cooldown) * math.max(0.01, 1 + gun_speed_bonus)
+
+    local ing_list = {}
+    if ammo_item then
+        table.insert(ing_list, {
+            name = ammo_item.name,
+            type = "item",
+            amount = shots_per_s / magazine_size
+        })
+    elseif fluid_name and (attack_params.fluid_consumption or 0) > 0 then
+        table.insert(ing_list, {
+            name = fluid_name,
+            type = "fluid",
+            amount = shots_per_s * attack_params.fluid_consumption
+        })
+    end
+
+    local dmg_map = {}
+    if ammo_type.action then
+        collect_damage_from_trigger(ammo_type.action, dmg_map, 1, {})
+    end
+
+    local base_mod = attack_params.damage_modifier or 1
+    local ammo_dmg_mod = (ammo_category and force) and force.get_ammo_damage_modifier(ammo_category) or 0
+    local ok_turret_mod, turret_dmg_mod = pcall(function() return force.get_turret_attack_modifier(entity.name) end)
+    turret_dmg_mod = (ok_turret_mod and turret_dmg_mod) or 0
+    local total_dmg_mult = base_mod * fluid_damage_mod * (1 + ammo_dmg_mod) * (1 + turret_dmg_mod)
+
+    local dmg_names = {}
+    for dmg_type, _ in pairs(dmg_map) do
+        table.insert(dmg_names, dmg_type)
+    end
+    table.sort(dmg_names)
+
+    local prod_list = {}
+    local total_dps = 0
+    for _, dmg_type in ipairs(dmg_names) do
+        local dps = dmg_map[dmg_type] * total_dmg_mult * shots_per_s
+        if dps > 0 then
+            table.insert(prod_list, {
+                name = dmg_type,
+                type = "damage",
+                amount = dps
+            })
+            total_dps = total_dps + dps
+        end
+    end
+
+    if not recipe_name and #prod_list > 0 then
+        recipe_name = "damage/" .. prod_list[1].name
+    end
+
+    local active_energy = (ammo_type.energy_consumption or 0) * shots_per_s
+    return ing_list, prod_list, recipe_name, active_energy, total_dps
 end
 
 ---@param entity LuaEntity
@@ -947,6 +1181,17 @@ function Production.load_structure(factory, entities)
                 end
                 machine.energy_usage = 0
                 machine.reqenergy = 0
+            elseif turret_types[machine.type] then
+                local prototype = entity.prototype
+                local ing_list, prod_list, recipe_name, active_energy, total_dps = get_turret_io(entity)
+                machine.turret_active_energy = active_energy
+                machine.total_theorical_dps = total_dps
+                if recipe_name and ((prod_list and #prod_list > 0) or (ing_list and #ing_list > 0)) then
+                    machine.recipe_name = recipe_name
+                    set_fixed_io(machine, ingredient_map, product_map, ing_list or {}, prod_list or {})
+                end
+                machine.energy_usage = prototype.get_max_energy_usage(entity.quality)
+                machine.reqenergy = machine.energy_usage
             end
             if previous_recipe ~= machine.recipe_name then
                 factory.structure_change = true
@@ -1296,6 +1541,33 @@ function Production.compute_production(factory, full)
                     end
                 end
                 craft_per_s = (machine.produced_craft_s or 1) * usage
+            elseif turret_types[machine.type] then
+                local status = entity.status
+                machine.missing_product = nil
+                machine.full_output_product = nil
+                if status == defines.entity_status.no_ammo
+                    or status == defines.entity_status.no_input_fluid
+                    or status == defines.entity_status.fluid_ingredient_shortage then
+                    if machine.ingredients then
+                        local ing, _ = next(machine.ingredients)
+                        machine.missing_product = ing
+                    end
+                end
+                local ok_dmg, damage_dealt = pcall(function() return entity.damage_dealt end)
+                if ok_dmg and damage_dealt then
+                    if previous_tick and machine.damage_dealt and (current_tick > previous_tick) then
+                        local delta_dmg = math.max(0, damage_dealt - machine.damage_dealt)
+                        local real_dps = 60.0 * delta_dmg / (current_tick - previous_tick)
+                        if machine.total_theorical_dps and machine.total_theorical_dps > 0 then
+                            craft_per_s = (machine.produced_craft_s or 1) * (real_dps / machine.total_theorical_dps)
+                        end
+                    end
+                    if saved then
+                        machine.damage_dealt = damage_dealt
+                    end
+                elseif status == defines.entity_status.working then
+                    craft_per_s = machine.produced_craft_s or 1
+                end
             else -- drill
                 local status = entity.status
                 local energy = 0
@@ -1316,7 +1588,7 @@ function Production.compute_production(factory, full)
                 craft_per_s = machine.theorical_craft_s * machine.productivity * usage
             end
             machine.craft_per_s = craft_per_s
-            local energy_key, max_energy, drain_energy = get_machine_energy(entity)
+            local energy_key, max_energy, drain_energy = get_machine_energy(entity, machine)
             if energy_key and (max_energy > 0 or drain_energy > 0) then
                 local theorical_energy = max_energy * (machine.usage or 1) + drain_energy
                 energy_map[energy_key] = (energy_map[energy_key] or 0) + theorical_energy

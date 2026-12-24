@@ -576,8 +576,10 @@ function Summary.create(factory, inner_frame)
     local function add_to_list(list, product)
         local label, _, proto = get_product_name(product)
         local order
-        if proto then
+        if proto and proto.group and proto.subgroup then
             order = proto.group.order .. "  " .. proto.subgroup.order .. "  " .. proto.order
+        elseif proto and proto.order then
+            order = "zzy  " .. proto.order
         else
             order = "zzz  " .. product
         end
@@ -671,7 +673,7 @@ function Summary.update(frame, factory)
 
     local function set_product(name)
         local t_consume, t_produce, t_net, r_consume, r_produce
-        local unit_suffix = commons.get_energy_unit(name, factory.unit_label)
+        local unit_suffix = commons.get_rate_unit(name, factory.unit_label)
 
         t_consume = factory.unit_coef * (factory.theorical_ingredient_map[name] or 0)
         t_produce = factory.unit_coef * (factory.theorical_product_map[name] or 0)

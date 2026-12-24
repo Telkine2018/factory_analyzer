@@ -60,7 +60,7 @@ function Entities.update(factory)
                             local first_energy_unit
                             for index, product in pairs(products) do
                                 local pkey = product.type .. "/" .. product.name
-                                local eunit = commons.get_energy_unit(pkey, factory.unit_label)
+                                local eunit = commons.get_rate_unit(pkey, factory.unit_label)
                                 if not eunit then
                                     all_energy = false
                                 elseif not first_energy_unit then
@@ -80,7 +80,7 @@ function Entities.update(factory)
                             table.insert(text, all_energy and first_energy_unit or factory.unit_label)
                         else
                             local pkey = products[1].type .. "/" .. products[1].name
-                            local unit = commons.get_energy_unit(pkey, factory.unit_label) or factory.unit_label
+                            local unit = commons.get_rate_unit(pkey, factory.unit_label) or factory.unit_label
                             text = apply_format(craft_s * products[1].amount * factory.unit_coef) .. unit
                         end
                     end
