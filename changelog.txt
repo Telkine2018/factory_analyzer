@@ -1,6 +1,6 @@
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.1
-Date: 23. 12. 2026.
+Date: 24. 12. 2026.
   Features:
     - Add support for rocket-silo, offshore-pump, agricultural-tower, boiler, generator, reactor, fusion-reactor, fusion-generator, and solar-panel prototypes
     - Treat electricity (MW / MJ) and heat (MW / MJ) as producible/consumable resources across Summary, Product panel, entity overlays, and solver
@@ -16,12 +16,14 @@ Date: 23. 12. 2026.
     - Skip constraining products that lack both a net producer and a net consumer (e.g. asteroid crushing) and prevent negative solver values
     - Support extra_count_fraction on recipe products
     - Display 3 decimal places for rates (and values below 2 in entity overlays) instead of 2
+    - Hide beacons with no modules from the machine list in the Product panel
   Bugfixes:
     - Add missing disabled_by_control_behavior status localization
     - Fix boiler and heat exchanger input/output fluid rate calculation when input and output fluids have different heat capacities (e.g. Krastorio 2)
     - Fix crash on fluid recipes when checking full output by using get_fluid_count
     - Fix shared_probability calculation (use max - min instead of max)
     - Fix ignored_by_productivity calculation when product amount is smaller than ignored_by_productivity
+    - Include electric drain in machine power consumption calculations
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.0
 Date: 29. 08. 2026.

@@ -16,6 +16,183 @@ local get_produced_numbers = commons.get_produced_numbers
 
 local ProductPanel = {}
 
+---@param value number
+---@return string
+local function format_bonus(value)
+    local pct = value * 100
+    if math.abs(pct) < 0.05 then
+        return "0%"
+    end
+    local s = string.format("%+.1f", pct)
+    s = string.gsub(s, "%.0$", "")
+    return s .. "%"
+end
+
+---@type table<string, { productivity_bonus?: boolean, speed_bonus?: boolean, consumption_bonus?: boolean, effects?: boolean, modules?: boolean, beacons?: boolean }>
+local entity_capabilities = {
+    ["assembling-machine"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["furnace"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["rocket-silo"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["mining-drill"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["lab"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+}
+
+---@param entity LuaEntity?
+---@return LocalisedString?
+local function build_machine_tooltip(entity)
+    if not (entity and entity.valid) then return nil end
+    local caps = entity_capabilities[entity.type]
+    if not caps then return nil end
+
+    local prod = caps.productivity_bonus and entity.productivity_bonus or 0
+    local speed = caps.speed_bonus and entity.speed_bonus or 0
+    local cons = caps.consumption_bonus and entity.consumption_bonus or 0
+    local qual = (caps.effects and entity.effects and entity.effects.quality or 0) / 10
+    return {
+        prefix .. ".machine_bonus_tooltip",
+        format_bonus(prod),
+        format_bonus(speed),
+        format_bonus(cons),
+        format_bonus(qual)
+    }
+end
+
+---@param inv LuaInventory?
+---@return { name: string, quality: string, count: integer, key: string }[]
+---@return string
+local function collect_inventory_modules(inv)
+    if not (inv and inv.valid) then
+        return {}, ""
+    end
+    local map = {}
+    local list = {}
+    for i = 1, #inv do
+        local stack = inv[i]
+        if stack.valid_for_read then
+            local name = stack.name
+            local quality = stack.quality and stack.quality.name or "normal"
+            local key = name .. "/" .. quality
+            local entry = map[key]
+            if not entry then
+                entry = { name = name, quality = quality, count = 0, key = key }
+                map[key] = entry
+                table.insert(list, entry)
+            end
+            entry.count = entry.count + stack.count
+        end
+    end
+    table.sort(list, function(a, b) return a.key < b.key end)
+    local parts = {}
+    for _, entry in ipairs(list) do
+        table.insert(parts, entry.key .. ":" .. entry.count)
+    end
+    return list, table.concat(parts, ",")
+end
+
+---@param flow LuaGuiElement
+---@param elem_type "item-with-quality" | "entity-with-quality"
+---@param name string
+---@param quality string
+---@param count integer
+---@return LuaGuiElement
+local function add_elem_with_count(flow, elem_type, name, quality, count)
+    local b = flow.add {
+        type = "choose-elem-button",
+        elem_type = elem_type,
+        locked = true,
+        style = prefix .. "_button_default"
+    }
+    b.elem_value = { name = name, quality = quality }
+    b.add {
+        type = "label",
+        style = prefix .. "_count_label_bottom",
+        caption = tostring(count),
+        ignored_by_interaction = true
+    }
+    return b
+end
+
+---@param flow LuaGuiElement?
+---@param machine Machine
+local function update_modules_and_beacons(flow, machine)
+    if not flow then return end
+    local entity = machine.entity
+    local caps = (entity and entity.valid) and entity_capabilities[entity.type] or nil
+    if not caps then
+        if flow.tags.signature ~= "" then
+            flow.clear()
+            flow.tags = { signature = "" }
+        end
+        return
+    end
+
+    local mod_inv = caps.modules and entity.get_module_inventory() or nil
+    local machine_modules, machine_sig = collect_inventory_modules(mod_inv)
+
+    local beacons = caps.beacons and entity.get_beacons() or nil
+    local configs_map = {}
+    local configs_list = {}
+    if beacons then
+        for _, beacon in ipairs(beacons) do
+            if beacon.valid then
+                local bname = beacon.name
+                local bquality = beacon.quality and beacon.quality.name or "normal"
+                local binv = beacon.get_module_inventory and beacon.get_module_inventory() or nil
+                local bmods, bmods_sig = collect_inventory_modules(binv)
+                if #bmods > 0 then
+                    local config_key = bname .. "/" .. bquality .. "|" .. bmods_sig
+                    local config = configs_map[config_key]
+                    if not config then
+                        config = {
+                            beacon_name = bname,
+                            beacon_quality = bquality,
+                            count = 0,
+                            modules = bmods,
+                            key = config_key
+                        }
+                        configs_map[config_key] = config
+                        table.insert(configs_list, config)
+                    end
+                    config.count = config.count + 1
+                end
+            end
+        end
+    end
+    table.sort(configs_list, function(a, b) return a.key < b.key end)
+
+    local sig_parts = { machine_sig }
+    for _, config in ipairs(configs_list) do
+        table.insert(sig_parts, config.key .. "#" .. config.count)
+    end
+    local signature = table.concat(sig_parts, ";")
+    if flow.tags.signature == signature then
+        return
+    end
+
+    flow.clear()
+    flow.tags = { signature = signature }
+
+    for _, entry in ipairs(machine_modules) do
+        add_elem_with_count(flow, "item-with-quality", entry.name, entry.quality, entry.count)
+    end
+
+    if #machine_modules > 0 and #configs_list > 0 then
+        local sep = flow.add { type = "line", direction = "vertical" }
+        sep.style.left_margin = 2
+        sep.style.right_margin = 2
+    end
+
+    for idx, config in ipairs(configs_list) do
+        local bb = add_elem_with_count(flow, "entity-with-quality", config.beacon_name, config.beacon_quality, config.count)
+        if idx > 1 then
+            bb.style.left_margin = 6
+        end
+        for _, mod in ipairs(config.modules) do
+            add_elem_with_count(flow, "item-with-quality", mod.name, mod.quality, mod.count)
+        end
+    end
+end
+
 ---@param inner_frame LuaGuiElement
 ---@param factory Factory
 ---@param product string
@@ -29,11 +206,13 @@ function ProductPanel.create(inner_frame, factory, product)
     local product_panel = inner_frame.add {
         type = "table",
         direction = "vertical",
-        column_count = 4 + (onlytheoric and 0 or 1) + ((solver or not onlytheoric) and 1 or 0),
+        column_count = 5 + (onlytheoric and 0 or 1) + ((solver or not onlytheoric) and 1 or 0),
         name = "product_table"
     }
     product_panel.vertical_centering = false
     product_panel.draw_horizontal_line_after_headers = true
+    product_panel.draw_vertical_lines = true
+    product_panel.style.horizontal_spacing = 8
 
     ---@param name string
     local function add_label(name, w)
@@ -57,6 +236,7 @@ function ProductPanel.create(inner_frame, factory, product)
     if solver or not onlytheoric then
         add_label("usage")
     end
+    add_label("modules_beacons")
 
     local machines = Production.select_machines(factory, product)
 
@@ -126,7 +306,8 @@ function ProductPanel.create(inner_frame, factory, product)
             local item = proto.items_to_place_this[1].name
             local label_flow = product_panel.add {
                 type = "flow",
-                direction = "horizontal"
+                direction = "horizontal",
+                name = "label_flow_" .. machine.id
             }
             local machine_button = label_flow.add {
                 type = "choose-elem-button",
@@ -134,7 +315,8 @@ function ProductPanel.create(inner_frame, factory, product)
                 item = item,
                 locked = true,
                 style = prefix .. "_button_default",
-                name = prefix .. "_machine"
+                name = prefix .. "_machine",
+                tooltip = build_machine_tooltip(machine.entity)
             }
             machine_button.tags = { id = machine.id }
             machine_button.style.right_margin = 2
@@ -207,6 +389,13 @@ function ProductPanel.create(inner_frame, factory, product)
             if solver or not onlytheoric then
                 add_usage(machine)
             end
+
+            local modules_flow = product_panel.add {
+                type = "flow",
+                direction = "horizontal",
+                name = "m" .. machine.id .. "/modules"
+            }
+            update_modules_and_beacons(modules_flow, machine)
         end
     end
 
@@ -384,6 +573,16 @@ function ProductPanel.update(inner_frame, factory)
                 usage_label.caption = string.format("%.1f", usage * 100) .. " %"
             end
         end
+
+        local label_flow = product_table["label_flow_" .. machine.id]
+        if label_flow then
+            local machine_button = label_flow[prefix .. "_machine"]
+            if machine_button then
+                machine_button.tooltip = build_machine_tooltip(machine.entity)
+            end
+        end
+
+        update_modules_and_beacons(product_table["m" .. machine.id .. "/modules"], machine)
     end
     for _, machine in pairs(machines) do set_product(machine) end
 

@@ -118,6 +118,16 @@ styles[prefix .. "_button_free"] = {
     size = 28
 }
 
+styles[prefix .. "_count_label_bottom"] = {
+    type = "label_style",
+    parent = "count_label",
+    height = 28,
+    width = 28,
+    vertical_align = "bottom",
+    horizontal_align = "right",
+    right_padding = 2
+}
+
 
 data:extend
 {

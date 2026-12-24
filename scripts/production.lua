@@ -63,17 +63,23 @@ Production.get_energy_key = get_energy_key
 
 ---@param entity LuaEntity
 ---@return string?
----@return number
+---@return number active_energy
+---@return number drain_energy
 local function get_machine_energy(entity)
     local proto = entity.prototype
     if entity.type == "boiler" and proto.heat_energy_source_prototype then
-        return nil, 0
+        return nil, 0, 0
     end
     local energy_key = get_energy_key(proto, entity)
-    if not energy_key then return nil, 0 end
+    if not energy_key then return nil, 0, 0 end
     local energy_usage = proto.get_max_energy_usage(entity.quality)
     local consumption = math.max(-0.8, entity.consumption_bonus)
-    return energy_key, energy_usage * (1 + consumption) * 60
+    local active_energy = energy_usage * (1 + consumption) * 60
+    local drain_energy = 0
+    if energy_key == "electric" and proto.electric_energy_source_prototype then
+        drain_energy = (proto.electric_energy_source_prototype.drain or 0) * 60
+    end
+    return energy_key, active_energy, drain_energy
 end
 
 ---@param factory Factory
@@ -82,9 +88,9 @@ local function compute_energy_map(factory)
     for _, machine in pairs(factory.machines) do
         local entity = machine.entity
         if entity.valid and machine.recipe_name then
-            local energy_key, energy = get_machine_energy(entity)
-            if energy_key and energy > 0 then
-                energy = energy * (machine.usage or 1)
+            local energy_key, active_energy, drain_energy = get_machine_energy(entity)
+            if energy_key and (active_energy > 0 or drain_energy > 0) then
+                local energy = active_energy * (machine.usage or 1) + drain_energy
                 energy_map[energy_key] = (energy_map[energy_key] or 0) + energy
             end
         end
@@ -1310,13 +1316,16 @@ function Production.compute_production(factory, full)
                 craft_per_s = machine.theorical_craft_s * machine.productivity * usage
             end
             machine.craft_per_s = craft_per_s
-            local energy_key, max_energy = get_machine_energy(entity)
-            if energy_key and max_energy > 0 then
-                local theorical_energy = max_energy * (machine.usage or 1)
+            local energy_key, max_energy, drain_energy = get_machine_energy(entity)
+            if energy_key and (max_energy > 0 or drain_energy > 0) then
+                local theorical_energy = max_energy * (machine.usage or 1) + drain_energy
                 energy_map[energy_key] = (energy_map[energy_key] or 0) + theorical_energy
+                local real_usage = 0
                 if machine.produced_craft_s and machine.produced_craft_s > 0 then
-                    local real_usage = math.max(0, math.min(1, craft_per_s / machine.produced_craft_s))
-                    local real_energy = max_energy * real_usage
+                    real_usage = math.max(0, math.min(1, craft_per_s / machine.produced_craft_s))
+                end
+                local real_energy = max_energy * real_usage + drain_energy
+                if real_energy > 0 then
                     real_energy_map[energy_key] = (real_energy_map[energy_key] or 0) + real_energy
                 end
             end
