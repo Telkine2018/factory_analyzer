@@ -28,21 +28,14 @@ local function format_bonus(value)
     return s .. "%"
 end
 
----@type table<string, { productivity_bonus?: boolean, speed_bonus?: boolean, consumption_bonus?: boolean, effects?: boolean, modules?: boolean, beacons?: boolean }>
-local entity_capabilities = {
-    ["assembling-machine"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
-    ["furnace"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
-    ["rocket-silo"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
-    ["mining-drill"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
-    ["lab"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
-}
+local entity_capabilities = tools.entity_capabilities
 
 ---@param entity LuaEntity?
 ---@return LocalisedString?
 local function build_machine_tooltip(entity)
     if not (entity and entity.valid) then return nil end
     local caps = entity_capabilities[entity.type]
-    if not caps then return nil end
+    if not caps or not (caps.productivity_bonus or caps.speed_bonus or caps.effects) then return nil end
 
     local prod = caps.productivity_bonus and entity.productivity_bonus or 0
     local speed = caps.speed_bonus and entity.speed_bonus or 0
@@ -118,7 +111,7 @@ local function update_modules_and_beacons(flow, machine)
     if not flow then return end
     local entity = machine.entity
     local caps = (entity and entity.valid) and entity_capabilities[entity.type] or nil
-    if not caps then
+    if not caps or not (caps.modules or caps.beacons) then
         if flow.tags.signature ~= "" then
             flow.clear()
             flow.tags = { signature = "" }
@@ -137,7 +130,8 @@ local function update_modules_and_beacons(flow, machine)
             if beacon.valid then
                 local bname = beacon.name
                 local bquality = beacon.quality and beacon.quality.name or "normal"
-                local binv = beacon.get_module_inventory and beacon.get_module_inventory() or nil
+                local bcaps = entity_capabilities[beacon.type]
+                local binv = (bcaps and bcaps.modules) and beacon.get_module_inventory() or nil
                 local bmods, bmods_sig = collect_inventory_modules(binv)
                 if #bmods > 0 then
                     local config_key = bname .. "/" .. bquality .. "|" .. bmods_sig

@@ -13,7 +13,7 @@ local use_temperature = false
 local function get_energy_key(proto, entity)
     if proto.fluid_energy_source_prototype then
         local fluid_source = proto.fluid_energy_source_prototype
-        local filter = fluid_source.fluid_box and fluid_source.fluid_box.filter
+        local filter = fluid_source and fluid_source.fluid_box and fluid_source.fluid_box.filter
         if filter then
             return "fluid/" .. filter.name
         end
@@ -39,7 +39,7 @@ local function get_energy_key(proto, entity)
         end
         local burner_proto = proto.burner_prototype
         local categories = {}
-        if burner_proto.fuel_categories then
+        if burner_proto and burner_proto.fuel_categories then
             for category, _ in pairs(burner_proto.fuel_categories) do
                 table.insert(categories, category)
             end
@@ -86,8 +86,9 @@ local function get_machine_energy(entity, machine)
         active_energy = (machine and machine.turret_active_energy) or 0
     else
         local energy_usage = proto.get_max_energy_usage(entity.quality)
-        local ok_cons, cons = pcall(function() return entity.consumption_bonus end)
-        local consumption = (ok_cons and cons) and math.max(-0.8, cons) or 0
+        local caps = tools.entity_capabilities[entity.type]
+        local cons = (caps and caps.consumption_bonus) and entity.consumption_bonus or 0
+        local consumption = math.max(-0.8, cons or 0)
         active_energy = energy_usage * (1 + consumption) * 60
     end
     local drain_energy = 0
@@ -174,8 +175,8 @@ end
 ---@return string? fluid_name
 ---@return number? temperature
 local function get_fluid_from_box(entity, fb_index, fb_proto)
-    local ok_fb, fluidbox = pcall(function() return entity.fluidbox end)
-    if ok_fb and fluidbox and fb_index <= #fluidbox then
+    local fluidbox = entity.fluidbox
+    if fluidbox and fb_index <= #fluidbox then
         local fluid = fluidbox[fb_index]
         if fluid then
             return fluid.name, fluid.temperature
@@ -185,8 +186,8 @@ local function get_fluid_from_box(entity, fb_index, fb_proto)
             return filter.name, nil
         end
     else
-        local ok_count, count = pcall(function() return entity.fluids_count end)
-        if ok_count and count and fb_index <= count then
+        local count = entity.fluids_count
+        if count and fb_index <= count then
             local fluid = entity.get_fluid(fb_index)
             if fluid then
                 return fluid.name, fluid.temperature
@@ -322,8 +323,8 @@ collect_damage_from_trigger = function(trigger, dmg_map, mult, visited)
                     visited[beam_proto.name] = true
                     local beam_ticks = 1
                     if delivery.duration and delivery.duration > 0 then
-                        local ok_di, di = pcall(function() return beam_proto.damage_interval end)
-                        if ok_di and di and di > 0 then
+                        local di = beam_proto.damage_interval
+                        if di and di > 0 then
                             beam_ticks = math.max(1, math.floor(delivery.duration / di))
                         end
                     end
@@ -449,8 +450,8 @@ local function get_turret_io(entity)
 
     local base_mod = attack_params.damage_modifier or 1
     local ammo_dmg_mod = (ammo_category and force) and force.get_ammo_damage_modifier(ammo_category) or 0
-    local ok_turret_mod, turret_dmg_mod = pcall(function() return force.get_turret_attack_modifier(entity.name) end)
-    turret_dmg_mod = (ok_turret_mod and turret_dmg_mod) or 0
+    local caps = tools.entity_capabilities[entity.type]
+    local turret_dmg_mod = (caps and caps.turret_attack_modifier and force) and force.get_turret_attack_modifier(entity.name) or 0
     local total_dmg_mult = base_mod * fluid_damage_mod * (1 + ammo_dmg_mod) * (1 + turret_dmg_mod)
 
     local dmg_names = {}
@@ -1484,9 +1485,9 @@ function Production.compute_production(factory, full)
                 machine.full_output_product = nil
                 local avg_p = machine.max_power_s or 0
                 local gen_s
-                local ok, last_tick = pcall(function() return entity.energy_generated_last_tick end)
-                if ok and last_tick then
-                    gen_s = last_tick * 60
+                local caps = tools.entity_capabilities[entity.type]
+                if caps and caps.energy_generated_last_tick then
+                    gen_s = (entity.energy_generated_last_tick or 0) * 60
                 else
                     local prototype = entity.prototype
                     local surface = entity.surface
@@ -1553,8 +1554,9 @@ function Production.compute_production(factory, full)
                         machine.missing_product = ing
                     end
                 end
-                local ok_dmg, damage_dealt = pcall(function() return entity.damage_dealt end)
-                if ok_dmg and damage_dealt then
+                local caps = tools.entity_capabilities[entity.type]
+                local damage_dealt = (caps and caps.damage_dealt) and entity.damage_dealt or nil
+                if damage_dealt then
                     if previous_tick and machine.damage_dealt and (current_tick > previous_tick) then
                         local delta_dmg = math.max(0, damage_dealt - machine.damage_dealt)
                         local real_dps = 60.0 * delta_dmg / (current_tick - previous_tick)

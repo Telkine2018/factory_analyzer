@@ -1194,4 +1194,38 @@ function tools.build_virtual_signal(name)
     return { type = "virtual", name = name, comparator = "=", quality = "normal" }
 end
 
+---@class EntityCapabilities
+---@field productivity_bonus? boolean
+---@field speed_bonus? boolean
+---@field consumption_bonus? boolean
+---@field effects? boolean
+---@field modules? boolean
+---@field beacons? boolean
+---@field energy_generated_last_tick? boolean
+---@field turret_attack_modifier? boolean
+---@field damage_dealt? boolean
+
+---@type table<string, EntityCapabilities>
+tools.entity_capabilities = {
+    ["assembling-machine"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["furnace"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["rocket-silo"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["mining-drill"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["lab"] = { productivity_bonus = true, speed_bonus = true, consumption_bonus = true, effects = true, modules = true, beacons = true },
+    ["beacon"] = { modules = true },
+    ["offshore-pump"] = { consumption_bonus = true },
+    ["agricultural-tower"] = { consumption_bonus = true },
+    ["boiler"] = { consumption_bonus = true },
+    ["reactor"] = { consumption_bonus = true },
+    ["fusion-reactor"] = { consumption_bonus = true },
+    ["generator"] = { energy_generated_last_tick = true },
+    ["fusion-generator"] = { energy_generated_last_tick = true },
+    ["solar-panel"] = {},
+    ["ammo-turret"] = { turret_attack_modifier = true, damage_dealt = true },
+    ["electric-turret"] = { turret_attack_modifier = true, damage_dealt = true },
+    ["fluid-turret"] = { turret_attack_modifier = true, damage_dealt = true },
+    ["turret"] = { turret_attack_modifier = true, damage_dealt = true },
+    ["artillery-turret"] = { damage_dealt = true },
+}
+
 return tools
