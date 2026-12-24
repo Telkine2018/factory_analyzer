@@ -9,6 +9,8 @@ Date: 24. 12. 2026.
     - Add net rate column (produced minus consumed) in Summary
     - Display recipe icon next to each machine in the Product panel
     - Add module and beacons effects in the product panel
+    - Add quality management for recipes requiring specific qualities and machines/drills with quality modules, including per-quality product equations in the solver
+    - Display quality badges on item and recipe buttons and sort product lists by increasing quality for each item
   Changes:
     - Add relaxed LP solver fallback when exact equation solving fails, allowing intermediate surplus without deficit
     - Skip constraining products that lack both a net producer and a net consumer (e.g. asteroid crushing) and prevent negative solver values

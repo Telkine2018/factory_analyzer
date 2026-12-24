@@ -279,12 +279,10 @@ function ProductPanel.create(inner_frame, factory, product)
     local recipe_flow
 
     local function add_button(product, type, machine)
-        local button = recipe_flow.add {
-            type = "sprite-button",
-            sprite = commons.get_sprite_name(product),
+        local button = commons.add_product_button(recipe_flow, product, {
             style = prefix .. "_button_default",
             name = product .. "/" .. type
-        }
+        })
         button.raise_hover_events = true
         button.tags = {
             product = product,
@@ -331,7 +329,14 @@ function ProductPanel.create(inner_frame, factory, product)
                 }
                 if machine.recipe_name then
                     if prototypes.recipe[machine.recipe_name] then
-                        recipe_spec.recipe = machine.recipe_name
+                        if machine.recipe_quality and machine.recipe_quality ~= "normal" then
+                            recipe_spec.elem_type = "recipe-with-quality"
+                            recipe_button = label_flow.add(recipe_spec)
+                            recipe_button.elem_value = { name = machine.recipe_name, quality = machine.recipe_quality }
+                        else
+                            recipe_spec.recipe = machine.recipe_name
+                            recipe_button = label_flow.add(recipe_spec)
+                        end
                     else
                         local item_name = string.match(machine.recipe_name, "^item/(.+)$")
                         local fluid_name = string.match(machine.recipe_name, "^fluid/(.+)$")
@@ -346,9 +351,11 @@ function ProductPanel.create(inner_frame, factory, product)
                             recipe_spec.elem_type = "technology"
                             recipe_spec.technology = tech_name
                         end
+                        recipe_button = label_flow.add(recipe_spec)
                     end
+                else
+                    recipe_button = label_flow.add(recipe_spec)
                 end
-                recipe_button = label_flow.add(recipe_spec)
             end
             recipe_button.style.right_margin = 10
 
@@ -363,8 +370,19 @@ function ProductPanel.create(inner_frame, factory, product)
 
             recipe_flow.add { type = "label", caption = " -> " }
 
-            for n, count in pairs(machine.products) do
-                add_button(n, "produced", machine)
+            if machine.product_infos and #machine.product_infos > 0 then
+                local seen = {}
+                for _, info in ipairs(machine.product_infos) do
+                    local key = info.key or commons.make_product_key(info.type, info.name, info.quality)
+                    if machine.products[key] and not seen[key] then
+                        seen[key] = true
+                        add_button(key, "produced", machine)
+                    end
+                end
+            else
+                for n, count in pairs(machine.products) do
+                    add_button(n, "produced", machine)
+                end
             end
 
             add_empty_slot(machine, "produced")

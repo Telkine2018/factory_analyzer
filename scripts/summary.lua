@@ -114,23 +114,21 @@ end
 local function get_fluid_temp_and_proto(fluid_source, entity, fluid_proto)
     local fluid_temp
     local caps = tools.entity_capabilities[entity.type]
-    if caps and caps.fluidbox then
-        local fluidbox = entity.fluidbox
-        if fluidbox and #fluidbox > 0 then
-            for i = 1, #fluidbox do
-                local fluid = fluidbox[i]
-                if fluid and (not fluid_proto or fluid.name == fluid_proto.name) then
-                    if not fluid_proto then
-                        fluid_proto = prototypes.fluid[fluid.name]
-                    end
-                    fluid_temp = fluid.temperature
-                    break
+    local fluidbox = (caps and caps.fluidbox) and tools.get_fluidbox(entity) or nil
+    if fluidbox and #fluidbox > 0 then
+        for i = 1, #fluidbox do
+            local fluid = fluidbox[i]
+            if fluid and (not fluid_proto or fluid.name == fluid_proto.name) then
+                if not fluid_proto then
+                    fluid_proto = prototypes.fluid[fluid.name]
                 end
+                fluid_temp = fluid.temperature
+                break
             end
         end
-    elseif caps and caps.fluids_count then
-        local count = entity.fluids_count
-        if count and count > 0 then
+    elseif caps and (caps.fluids_count or caps.fluidbox) then
+        local ok, count = pcall(function() return entity.fluids_count end)
+        if ok and count and count > 0 then
             for i = 1, count do
                 local fluid = entity.get_fluid(i)
                 if fluid and (not fluid_proto or fluid.name == fluid_proto.name) then
@@ -730,14 +728,11 @@ function Summary.create(factory, inner_frame)
 
         local flow = summary_table.add { type = "flow", direction = "horizontal" }
 
-        local sprite_name = commons.get_sprite_name(p.product)
-        local button = flow.add {
-            type = "sprite-button",
-            sprite = sprite_name,
+        local button = commons.add_product_button(flow, p.product, {
             name = prefix .. ".product",
             tooltip = p.label,
             style = prefix .. "_button_default"
-        }
+        })
         button.tags = { product = p.product }
         button.style.left_margin = 10
         flow.add {
@@ -775,9 +770,15 @@ function Summary.create(factory, inner_frame)
         else
             order = "zzz  " .. product
         end
+        local _, _, quality = commons.parse_product_key(product)
+        local qproto = quality and prototypes.quality[quality]
+        local quality_level = qproto and qproto.level or 0
+        local quality_order = qproto and qproto.order or ""
         table.insert(list, {
             product = product,
             order = order,
+            quality_level = quality_level,
+            quality_order = quality_order,
             label = label
         })
     end
@@ -801,7 +802,16 @@ function Summary.create(factory, inner_frame)
     end
 
     local function product_compare(p1, p2)
-        return p1.order < p2.order
+        if p1.order ~= p2.order then
+            return p1.order < p2.order
+        end
+        if p1.quality_level ~= p2.quality_level then
+            return p1.quality_level < p2.quality_level
+        end
+        if p1.quality_order ~= p2.quality_order then
+            return p1.quality_order < p2.quality_order
+        end
+        return p1.product < p2.product
     end
 
     table.sort(produced, product_compare)

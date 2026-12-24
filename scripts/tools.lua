@@ -1194,6 +1194,14 @@ function tools.build_virtual_signal(name)
     return { type = "virtual", name = name, comparator = "=", quality = "normal" }
 end
 
+---@param entity LuaEntity
+---@return LuaFluidBox?
+function tools.get_fluidbox(entity)
+    local ok, fluidbox = pcall(function() return entity.fluidbox end)
+    if ok then return fluidbox end
+    return nil
+end
+
 ---@class EntityCapabilities
 ---@field productivity_bonus? boolean
 ---@field speed_bonus? boolean

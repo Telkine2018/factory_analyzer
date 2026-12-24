@@ -14,6 +14,9 @@ local tools = require("scripts.tools")
 ---@field theorical_craft_s number              @ craft / s (theorical) without productivity
 ---@field produced_craft_s number               @ craft / s (theorical) include productivity
 ---@field recipe_name string
+---@field recipe_quality string?
+---@field quality_bonus number?
+---@field solver_key string?
 ---@field products_finished number
 ---@field crafting_progress number
 ---@field bonus_progress number
@@ -38,6 +41,8 @@ local tools = require("scripts.tools")
 ---@field type string
 ---@field amount number
 ---@field temperature number
+---@field quality string?
+---@field key string?
 ---@field ignored_by_productivity number?
 
 ---@class Factory

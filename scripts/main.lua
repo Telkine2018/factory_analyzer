@@ -366,12 +366,10 @@ local function process_product_button(e)
             local b = select_frame[name]
             local lname = get_product_name(product)
             if not b then
-                b = select_frame.add {
-                    type = "sprite-button",
+                b = commons.add_product_button(select_frame, product, {
                     name = name,
-                    sprite = commons.get_sprite_name(product),
                     tooltip = lname
-                }
+                })
                 b.tags = { product = product }
             end
             change_selection(vars, b)

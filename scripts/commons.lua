@@ -43,6 +43,36 @@ local damage_fallback_candidates = {
     "utility/warning_icon"
 }
 
+---@param type string
+---@param name string
+---@param quality string?
+---@return string
+function commons.make_product_key(type, name, quality)
+    if type == "item" and quality and quality ~= "normal" then
+        return type .. "/" .. name .. "/" .. quality
+    end
+    return type .. "/" .. name
+end
+
+---@param key string
+---@return string type
+---@return string name
+---@return string? quality
+function commons.parse_product_key(key)
+    local ptype, rest = string.match(key, "^([^/]+)/(.+)$")
+    if not ptype then
+        return "item", key, "normal"
+    end
+    if ptype == "item" then
+        local name, quality = string.match(rest, "^([^/]+)/(.+)$")
+        if name then
+            return "item", name, quality
+        end
+        return "item", rest, "normal"
+    end
+    return ptype, rest, nil
+end
+
 ---@param name string
 ---@return string
 function commons.get_sprite_name(name)
@@ -55,6 +85,10 @@ function commons.get_sprite_name(name)
     local index = string.find(resolved, "@", 1, true)
     if index then
         resolved = string.sub(resolved, 1, index - 1)
+    end
+    local ptype, pname = commons.parse_product_key(resolved)
+    if ptype == "item" then
+        resolved = "item/" .. pname
     end
     if helpers and not helpers.is_valid_sprite_path(resolved) then
         local damage_name = string.match(resolved, "^damage/(.+)$")
@@ -97,21 +131,65 @@ function commons.get_sprite_name(name)
     return resolved
 end
 
+---@param parent LuaGuiElement
+---@param product string
+---@param opts table?
+---@return LuaGuiElement
+function commons.add_product_button(parent, product, opts)
+    local ptype, pname, quality = commons.parse_product_key(product)
+    local is_item = (ptype == "item" and prototypes.item[pname] ~= nil)
+    local spec
+    if is_item then
+        spec = {
+            type = "choose-elem-button",
+            elem_type = "item-with-quality",
+            locked = true
+        }
+    else
+        spec = {
+            type = "sprite-button",
+            sprite = commons.get_sprite_name(product)
+        }
+    end
+    if opts then
+        for k, v in pairs(opts) do
+            spec[k] = v
+        end
+    end
+    local button = parent.add(spec)
+    if is_item then
+        button.elem_value = { name = pname, quality = quality or "normal" }
+    end
+    return button
+end
+
 ---@param product string
 ---@return any
 ---@return SignalID
 ---@return any
 function commons.get_product_name(product)
-    local signal = tools.sprite_to_signal(product)
-    ---@cast signal -nil
+    local ptype, name, quality = commons.parse_product_key(product)
+    local signal = {
+        type = ptype == "virtual-signal" and "virtual" or ptype,
+        name = name,
+        quality = quality
+    }
 
     ---@type LocalisedString
     local label = ""
-    local name = signal.name
     local proto
     if signal.type == "item" then
         proto = prototypes.item[name]
-        label = proto.localised_name
+        if proto then
+            label = proto.localised_name
+        else
+            label = name
+        end
+        if quality and quality ~= "normal" then
+            local qproto = prototypes.quality[quality]
+            local qlabel = qproto and qproto.localised_name or quality
+            label = { "", label, " (", qlabel, ")" }
+        end
     elseif signal.type == "fluid" then
         proto = prototypes.fluid[name]
         if proto then
