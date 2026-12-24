@@ -1,6 +1,6 @@
 {
   "name": "factory_analyzer",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "title": "Factory Analyzer",
   "author": "Telkine2018",
   "contact": "",
@@ -8,7 +8,7 @@
   "description": "Analyze production of a set of machines in a factory and compare theoritical and real production",
   "factorio_version": "2.1",
   "dependencies": [
-		"base >= 2.1.0" ,
-		"flib >= 0.8.2"
-	]
+    "base >= 2.1.0",
+    "flib >= 0.8.2"
+  ]
 }
