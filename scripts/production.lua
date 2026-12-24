@@ -7,6 +7,28 @@ local production_update_rate = 120
 
 local use_temperature = false
 
+---@param entity LuaEntity?
+---@return string?
+local function get_burner_fuel_name(entity)
+    if not (entity and entity.valid) then return nil end
+    local burner = entity.burner
+    if not burner then return nil end
+    local currently_burning = burner.currently_burning
+    if currently_burning and currently_burning.name then
+        return currently_burning.name.name
+    end
+    local inv = burner.inventory
+    if inv and inv.valid then
+        for i = 1, #inv do
+            local stack = inv[i]
+            if stack.valid_for_read then
+                return stack.name
+            end
+        end
+    end
+    return nil
+end
+
 ---@param proto LuaEntityPrototype
 ---@param entity LuaEntity?
 ---@return string?
@@ -19,23 +41,9 @@ local function get_energy_key(proto, entity)
         end
         return "fluid"
     elseif proto.burner_prototype then
-        if entity and entity.valid then
-            local burner = entity.burner
-            if burner then
-                local currently_burning = burner.currently_burning
-                if currently_burning and currently_burning.name then
-                    return "item/" .. currently_burning.name.name
-                end
-                local inv = burner.inventory
-                if inv and inv.valid then
-                    for i = 1, #inv do
-                        local stack = inv[i]
-                        if stack.valid_for_read then
-                            return "item/" .. stack.name
-                        end
-                    end
-                end
-            end
+        local fuel_name = get_burner_fuel_name(entity)
+        if fuel_name then
+            return "item/" .. fuel_name
         end
         local burner_proto = proto.burner_prototype
         local categories = {}
