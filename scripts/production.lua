@@ -1186,14 +1186,14 @@ function Production.load_structure(factory, entities)
                 if can_research then
                     ---@cast current_research -nil
                     local base_speed = prototype.get_researching_speed(entity.quality) or 1
-                    local speed_multiplier = math.max(0.2, 1 + entity.speed_bonus) * (1 + entity.force.laboratory_speed_modifier)
+                    local speed_multiplier = math.max(0.2, 1 + entity.speed_bonus)
                     local effective_speed = base_speed * speed_multiplier
                     local unit_time_s = current_research.research_unit_energy / 60
 
                     machine.theorical_craft_s = effective_speed / unit_time_s
                     machine.recipe_name = "technology/" .. current_research.name
 
-                    local productivity_bonus = entity.productivity_bonus + entity.force.laboratory_productivity_bonus
+                    local productivity_bonus = entity.productivity_bonus
                     machine.productivity = 1 + productivity_bonus
                     machine.produced_craft_s = machine.theorical_craft_s * machine.productivity
 
@@ -1213,6 +1213,16 @@ function Production.load_structure(factory, entities)
                         ingredient_map[product_name] = old_count + amount * machine.theorical_craft_s
                     end
                     machine.ingredients = ingredients
+
+                    local tech_product_name = "technology/" .. current_research.name
+                    machine.products = { [tech_product_name] = 1 }
+                    table.insert(machine.product_infos, {
+                        name = current_research.name,
+                        type = "technology",
+                        amount = 1,
+                        key = tech_product_name
+                    })
+                    product_map[tech_product_name] = (product_map[tech_product_name] or 0) + machine.produced_craft_s
                 end
 
                 machine.energy_usage = prototype.get_max_energy_usage(entity.quality)

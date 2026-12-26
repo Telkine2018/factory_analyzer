@@ -210,6 +210,9 @@ function commons.get_product_name(product)
                 label = name
             end
         end
+    elseif signal.type == "technology" then
+        proto = prototypes.technology[name]
+        label = proto and proto.localised_name or name
     elseif signal.type == "damage" then
         proto = prototypes.damage[name]
         local dmg_label = proto and proto.localised_name or name
