@@ -11,6 +11,9 @@ Date: 24. 12. 2026.
     - Add module and beacons effects in the product panel
     - Add quality management for recipes requiring specific qualities and machines/drills with quality modules, including per-quality product equations in the solver
     - Display quality badges on item and recipe buttons and sort product lists by increasing quality for each item
+    - Add support for turret prototypes (ammo-turret, electric-turret, fluid-turret, artillery-turret, turret), computing ammo, fluid, and energy consumption as well as damage output (DPS) per damage type
+    - Add support for thruster prototypes, computing fuel and oxidizer fluid consumption and thrust output (MN)
+    - Add pollution table in Summary showing real vs. theoretical emission rates by pollutant source
   Changes:
     - Add relaxed LP solver fallback when exact equation solving fails, allowing intermediate surplus without deficit
     - Skip constraining products that lack both a net producer and a net consumer (e.g. asteroid crushing) and prevent negative solver values

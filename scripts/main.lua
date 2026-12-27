@@ -378,8 +378,8 @@ local function process_product_button(e)
         local is_free = factory.free_products[product] or false
         is_free = not is_free
         factory.free_products[product] = is_free
-        local sprite = e.element.parent["sprite.unlink"]
-        if sprite then sprite.visible = is_free end
+        local unlink_btn = e.element.parent[prefix .. ".unlink"]
+        if unlink_btn then unlink_btn.toggled = is_free end
         factory.structure_change = true
     end
 end

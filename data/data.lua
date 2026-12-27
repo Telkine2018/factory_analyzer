@@ -20,7 +20,8 @@ local selection_tool = {
             "rocket-silo", "offshore-pump", "agricultural-tower",
             "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator",
             "solar-panel",
-            "ammo-turret", "electric-turret", "fluid-turret", "artillery-turret", "turret"
+            "ammo-turret", "electric-turret", "fluid-turret", "artillery-turret", "turret",
+            "thruster"
         }
     },
     
@@ -33,7 +34,8 @@ local selection_tool = {
             "rocket-silo", "offshore-pump", "agricultural-tower",
             "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator",
             "solar-panel",
-            "ammo-turret", "electric-turret", "fluid-turret", "artillery-turret", "turret"
+            "ammo-turret", "electric-turret", "fluid-turret", "artillery-turret", "turret",
+            "thruster"
         }
     },
     

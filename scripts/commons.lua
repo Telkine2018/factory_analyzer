@@ -124,6 +124,14 @@ function commons.get_sprite_name(name)
                     return resolved
                 end
             end
+        elseif resolved == "utility/thrust" then
+            for _, candidate in ipairs({ "tooltip-category-thrust", "utility/speed_icon", "item/thruster", "entity/thruster" }) do
+                if helpers.is_valid_sprite_path(candidate) then
+                    resolved = candidate
+                    sprite_name_cache[name] = resolved
+                    return resolved
+                end
+            end
         end
         resolved = ""
     end
@@ -222,6 +230,8 @@ function commons.get_product_name(product)
             label = { "", { prefix .. ".energy_electric" }, " (MJ)" }
         elseif name == "heat_icon" then
             label = { "", { prefix .. ".energy_heat" }, " (MJ)" }
+        elseif name == "thrust" then
+            label = { prefix .. ".thrust" }
         else
             label = name
         end
@@ -249,6 +259,12 @@ function commons.get_rate_unit(product, unit_label)
     local energy_unit = commons.get_energy_unit(product, unit_label)
     if energy_unit then
         return energy_unit
+    end
+    if product == "utility/thrust" then
+        if not unit_label or unit_label == "/s" then
+            return " MN"
+        end
+        return " MN·s" .. unit_label
     end
     if string.sub(product, 1, 7) == "damage/" then
         if not unit_label or unit_label == "/s" then

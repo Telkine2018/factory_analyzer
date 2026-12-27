@@ -17,6 +17,23 @@ local get_product_name = commons.get_product_name
 local Summary = {}
 local header_color = { 0, 1, 1, 1 }
 
+---@param btn LuaGuiElement
+---@param is_free boolean
+---@param is_relaxed boolean
+local function update_unlink_button(btn, is_free, is_relaxed)
+    if is_free then
+        btn.style = "tool_button"
+        btn.toggled = true
+    elseif is_relaxed then
+        btn.style = "tool_button_green"
+        btn.toggled = false
+    else
+        btn.style = "tool_button"
+        btn.toggled = false
+    end
+    btn.style.size = 24
+end
+
 ---@param key string
 ---@return string?
 ---@return LocalisedString
@@ -723,10 +740,12 @@ function Summary.create(factory, inner_frame)
     end
 
     ---@param p {product:string, label:string}
-    local function add_slot(p)
+    ---@param is_intermediate boolean?
+    local function add_slot(p, is_intermediate)
         local label = ""
 
-        local flow = summary_table.add { type = "flow", direction = "horizontal" }
+        local flow = summary_table.add { type = "flow", direction = "horizontal", name = p.product .. "/flow" }
+        flow.style.vertical_align = "center"
 
         local button = commons.add_product_button(flow, p.product, {
             name = prefix .. ".product",
@@ -735,12 +754,20 @@ function Summary.create(factory, inner_frame)
         })
         button.tags = { product = p.product }
         button.style.left_margin = 10
-        flow.add {
-            type = "sprite",
-            sprite = prefix .. "-unlink",
-            name = "sprite.unlink",
-            visible = (factory.free_products and factory.free_products[p.product]) or false
-        }
+        if is_intermediate then
+            local is_free = (factory.free_products and factory.free_products[p.product]) or false
+            local is_relaxed = (factory.relaxed_products and factory.relaxed_products[p.product] ~= nil) or false
+            local unlink_btn = flow.add {
+                type = "sprite-button",
+                sprite = prefix .. "-unlink",
+                name = prefix .. ".unlink",
+                style = "tool_button",
+                tooltip = { prefix .. ".unlink_tooltip" },
+                auto_toggle = true,
+                tags = { unlink_product = p.product }
+            }
+            update_unlink_button(unlink_btn, is_free, is_relaxed)
+        end
 
         add_empty_slot(p.product .. "/produced")
         add_empty_slot(p.product .. "/consumed")
@@ -818,9 +845,9 @@ function Summary.create(factory, inner_frame)
     table.sort(intermediates, product_compare)
     table.sort(consumed, product_compare)
 
-    local function table_inject(list)
+    local function table_inject(list, is_intermediate)
         for _, p in pairs(list) do
-            add_slot(p)
+            add_slot(p, is_intermediate)
         end
     end
 
@@ -836,7 +863,7 @@ function Summary.create(factory, inner_frame)
 
     table_inject(produced)
     table_sep()
-    table_inject(intermediates)
+    table_inject(intermediates, true)
     table_sep()
     table_inject(consumed)
 
@@ -892,6 +919,16 @@ function Summary.update(frame, factory)
     local function set_product(name)
         local t_consume, t_produce, t_net, r_consume, r_produce
         local unit_suffix = commons.get_rate_unit(name, factory.unit_label)
+
+        local pflow = summary_table[name .. "/flow"]
+        if pflow then
+            local unlink_btn = pflow[prefix .. ".unlink"]
+            if unlink_btn then
+                local is_free = (factory.free_products and factory.free_products[name]) or false
+                local is_relaxed = (factory.relaxed_products and factory.relaxed_products[name] ~= nil) or false
+                update_unlink_button(unlink_btn, is_free, is_relaxed)
+            end
+        end
 
         t_consume = factory.unit_coef * (factory.theorical_ingredient_map[name] or 0)
         t_produce = factory.unit_coef * (factory.theorical_product_map[name] or 0)
@@ -960,5 +997,28 @@ function Summary.update(frame, factory)
         update_pollution_table(summary_table.parent, factory)
     end
 end
+
+tools.on_gui_click(prefix .. ".unlink",
+    ---@param e EventData.on_gui_click
+    function(e)
+        if not (e.element and e.element.valid) then return end
+        local player = game.players[e.player_index]
+        local vars = tools.get_vars(player)
+        local factory = vars.factory
+        if not factory then return end
+
+        local product = e.element.tags and e.element.tags.unlink_product --[[@as string]]
+        if not product then return end
+
+        if not factory.free_products then
+            factory.free_products = {}
+        end
+        local is_free = not (factory.free_products[product] or false)
+        factory.free_products[product] = is_free
+        local is_relaxed = (factory.relaxed_products and factory.relaxed_products[product] ~= nil) or false
+        update_unlink_button(e.element, is_free, is_relaxed)
+        factory.structure_change = true
+    end
+)
 
 return Summary

@@ -1236,6 +1236,7 @@ tools.entity_capabilities = {
     ["fluid-turret"] = { turret_attack_modifier = true, damage_dealt = true, fluids_count = true },
     ["turret"] = { turret_attack_modifier = true, damage_dealt = true },
     ["artillery-turret"] = { damage_dealt = true },
+    ["thruster"] = { fluids_count = true },
 }
 
 return tools

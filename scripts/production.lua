@@ -1501,6 +1501,34 @@ function Production.load_structure(factory, entities)
                 end
                 machine.energy_usage = 0
                 machine.reqenergy = 0
+            elseif machine.type == "thruster" then
+                local prototype = entity.prototype
+                local fb_protos = prototype.fluidbox_prototypes or {}
+                local fuel_fluid = get_fluid_from_box(entity, 1, fb_protos[1])
+                local oxidizer_fluid = get_fluid_from_box(entity, 2, fb_protos[2])
+                local max_perf = prototype.max_performance
+                if max_perf and max_perf.fluid_usage and max_perf.fluid_usage > 0 then
+                    local quality_mult = 1 + 0.3 * (entity.quality and entity.quality.level or 0)
+                    local fluid_usage_s = max_perf.fluid_usage * 60 * quality_mult
+                    local thrust_mn = max_perf.fluid_usage * (max_perf.effectivity or 1) * 100 * quality_mult
+                    local ing_list = {}
+                    if fuel_fluid then
+                        table.insert(ing_list, { name = fuel_fluid, type = "fluid", amount = fluid_usage_s })
+                    end
+                    if oxidizer_fluid then
+                        table.insert(ing_list, { name = oxidizer_fluid, type = "fluid", amount = fluid_usage_s })
+                    end
+                    local prod_list = {}
+                    if thrust_mn > 0 then
+                        table.insert(prod_list, { name = "thrust", type = "utility", amount = thrust_mn })
+                    end
+                    if #ing_list > 0 or #prod_list > 0 then
+                        machine.recipe_name = "utility/thrust"
+                        set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
+                    end
+                end
+                machine.energy_usage = 0
+                machine.reqenergy = 0
             elseif turret_types[machine.type] then
                 local prototype = entity.prototype
                 local ing_list, prod_list, recipe_name, active_energy, total_dps = get_turret_io(entity)
@@ -1878,6 +1906,20 @@ function Production.compute_production(factory, full)
                 elseif status == defines.entity_status.working then
                     craft_per_s = machine.produced_craft_s or 1
                 end
+            elseif machine.type == "thruster" then
+                local status = entity.status
+                machine.missing_product = nil
+                machine.full_output_product = nil
+                if status == defines.entity_status.working then
+                    craft_per_s = machine.produced_craft_s or 1
+                elseif status == defines.entity_status.no_fuel
+                    or status == defines.entity_status.no_input_fluid
+                    or status == defines.entity_status.fluid_ingredient_shortage then
+                    if machine.ingredients then
+                        local ing, _ = next(machine.ingredients)
+                        machine.missing_product = ing
+                    end
+                end
             else -- drill
                 local status = entity.status
                 local energy = 0
@@ -2147,6 +2189,188 @@ local function solve_relaxed(recipe_names, constraints)
     return values, surplus
 end
 
+---@param constraints {name:string, equations:table<string, number>}[]
+---@param max_iter integer
+---@return boolean success
+---@return table<string, number> var_values
+---@return integer iter
+---@return boolean need_pass2
+local function solve_exact(constraints, max_iter)
+    local equations = {}
+    for _, c in ipairs(constraints) do
+        local copy = {}
+        for n, v in pairs(c.equations) do
+            copy[n] = v
+        end
+        table.insert(equations, copy)
+    end
+
+    local function trim(v) return math.abs(v) > 1e-7 and v or nil end
+
+    local iter = 1
+    ---@type { [string]: boolean }
+    local negative_values = {}
+    while true do
+        local eq_var_names = {}
+        local name_map = {}
+        for i = 1, #equations do
+            ---@type table<string, number>
+            local pivot_eq = equations[i]
+
+            -- find pivot
+            local pivot_var, pivot_value
+            for var_name, value in pairs(pivot_eq) do
+                if value ~= 0 and not name_map[var_name] then
+                    if not pivot_value then
+                        pivot_var = var_name
+                        pivot_value = value
+                    elseif math.abs(value) > math.abs(pivot_value) then
+                        pivot_var = var_name
+                        pivot_value = value
+                    end
+                end
+            end
+            if not pivot_value then goto next_eq end
+
+            eq_var_names[i] = pivot_var
+            name_map[pivot_var] = true
+            for n, v in pairs(pivot_eq) do
+                pivot_eq[n] = v / pivot_value
+            end
+
+            for j = i + 1, #equations do
+                local eq_line = equations[j]
+                local line_pivot = eq_line[pivot_var]
+                if line_pivot then
+                    for n, v in pairs(pivot_eq) do
+                        eq_line[n] = trim((eq_line[n] or 0) - line_pivot * v)
+                    end
+                end
+            end
+
+            ::next_eq::
+        end
+
+        local new_equations = {}
+        local new_var_names = {}
+        for i = 1, #equations do
+            local eq = equations[i]
+            if table_size(eq) > 0 and eq_var_names[i] then
+                table.insert(new_equations, eq)
+                table.insert(new_var_names, eq_var_names[i])
+            end
+        end
+        equations = new_equations
+        eq_var_names = new_var_names
+
+        local var_values = {}
+        local need_pass2 = false
+        for i = #equations, 1, -1 do
+            local eq = equations[i]
+
+            if table_size(eq) == 1 then
+                for n, _ in pairs(eq) do
+                    if not var_values[n] then
+                        var_values[n] = 0
+                    elseif var_values[n] ~= 0 then
+                        need_pass2 = true
+                    end
+                end
+            else
+                local var = eq_var_names[i]
+                local value = 0
+                for n, v in pairs(eq) do
+                    if n ~= var then
+                        local var_value = var_values[n]
+                        if var_value then
+                            value = value - var_value * v
+                        end
+                    end
+                end
+                for n, v in pairs(eq) do
+                    if n ~= var then
+                        local var_value = var_values[n]
+                        if negative_values[n] then
+                            var_value = 0
+                            var_values[n] = 0
+                        elseif not var_value then
+                            if v > 0 then
+                                local limit = value / v
+                                if limit > 1 then
+                                    var_value = 1
+                                elseif math.abs(limit) >= 0.00001 then
+                                    var_value = limit
+                                else
+                                    var_value = 0
+                                end
+                            else
+                                var_value = 1
+                            end
+                            if var_value <= -0.00001 then
+                                negative_values[n] = true
+                                need_pass2 = true
+                                var_value = 0
+                            end
+                            var_values[n] = var_value
+                            value = value - var_value * v
+                        end
+                    end
+                end
+                if value < 0 and value > -0.00001 then
+                    value = 0
+                end
+                var_values[var] = value
+                if value > 1 then
+                    local to_change = { [var] = true }
+                    local need_process = true
+
+                    while need_process do
+                        need_process = false
+                        for j = i, #equations do
+                            for name, _ in pairs(equations[j]) do
+                                if not to_change[name] then
+                                    to_change[name] = true
+                                    need_process = true
+                                end
+                            end
+                        end
+                    end
+                    for name, _ in pairs(to_change) do
+                        var_values[name] = var_values[name] / value
+                    end
+                elseif value < 0 then
+                    need_pass2 = true
+                    for k = i, #equations - 1 do
+                        equations[k] = equations[k + 1]
+                        eq_var_names[k] = eq_var_names[k + 1]
+                    end
+                    equations[#equations] = eq
+                    eq_var_names[#equations] = var
+                    break
+                end
+            end
+        end
+
+        iter = iter + 1
+        if not need_pass2 then
+            local all_null = true
+            for _, v in pairs(var_values) do
+                if math.abs(v) >= 0.001 then
+                    all_null = false
+                    break
+                end
+            end
+            if all_null then
+                need_pass2 = true
+            end
+        end
+
+        if not need_pass2 or iter > max_iter then
+            return (not need_pass2), var_values, iter, need_pass2
+        end
+    end
+end
+
 ---@param factory Factory
 function Production.solve(factory)
     -- if true then return end
@@ -2240,245 +2464,198 @@ function Production.solve(factory)
     for name, _ in pairs(recipes) do table.insert(recipe_names, name) end
     table.sort(recipe_names)
 
-    local function trim(v) return math.abs(v) > 1e-7 and v or nil end
-
-    local iter = 1
     local max_iter = settings.global[commons.prefix .. "-solver_iteration"].value
+    local ok, var_values, iter, need_pass2 = solve_exact(relaxed_constraints, max_iter)
+    factory.var_values = var_values
 
-    ---@type { [string]:[boolean]}
-    local negative_values = {}
-    while (true) do
-        local eq_var_names = {}
-        local name_map = {}
-        for i = 1, #equations do
-            ---@type table<string, number>
-            local pivot_eq = equations[i]
-
-            -- find pivot
-            local pivot_var, pivot_value
-            for var_name, value in pairs(pivot_eq) do
-                if value ~= 0 and not name_map[var_name] then
-                    if not pivot_value then
-                        pivot_var = var_name
-                        pivot_value = value
-                    elseif math.abs(value) > math.abs(pivot_value) then
-                        pivot_var = var_name
-                        pivot_value = value
-                    end
+    if not ok then
+        -- Exact resolution failed:
+        -- Greedily drop constraints one at a time, preferring solutions that keep
+        -- the most recipes active (and highest total usage), using solve_exact first
+        -- and solve_relaxed as fallback if multiple drops are needed.
+        local function score_values(vals)
+            local active, total = 0, 0
+            for _, v in pairs(vals) do
+                if v >= 0.001 then
+                    active = active + 1
+                    total = total + v
                 end
             end
-            if not pivot_value then goto next_eq end
-
-            eq_var_names[i] = pivot_var
-            name_map[pivot_var] = true
-            for n, v in pairs(pivot_eq) do
-                pivot_eq[n] = v / pivot_value
-            end
-
-            for j = i + 1, #equations do
-                local eq_line = equations[j]
-                local line_pivot = eq_line[pivot_var]
-                if line_pivot then
-                    for n, v in pairs(pivot_eq) do
-                        eq_line[n] = trim((eq_line[n] or 0) - line_pivot * v)
-                    end
-                end
-            end
-
-            ::next_eq::
+            return active, total
         end
 
-        local new_equations = {}
-        local new_var_names = {}
-        for i = 1, #equations do
-            local eq = equations[i]
-            if table_size(eq) > 0 and eq_var_names[i] then
-                table.insert(new_equations, eq)
-                table.insert(new_var_names, eq_var_names[i])
-            end
-        end
-        equations = new_equations
-        eq_var_names = new_var_names
-
-        local var_values = {}
-        local need_pass2 = false
-        for i = #equations, 1, -1 do
-            local eq = equations[i]
-
-            if table_size(eq) == 1 then
-                for n, v in pairs(eq) do
-                    if not var_values[n] then
-                        var_values[n] = 0
-                    elseif var_values[n] ~= 0 then
-                        need_pass2 = true
-                    end
+        local function filter_constraints(excluded)
+            local filtered = {}
+            for _, c in ipairs(relaxed_constraints) do
+                if not excluded[c.name] then
+                    table.insert(filtered, c)
                 end
+            end
+            return filtered
+        end
+
+        local relaxed_set = {}
+        local best_values, best_surplus
+
+        for _ = 1, #relaxed_constraints do
+            local best_exact_name, best_exact_vals, best_exact_active, best_exact_total
+            local best_rel_name, best_rel_vals, best_rel_surp, best_rel_active, best_rel_total
+
+            for _, c in ipairs(relaxed_constraints) do
+                if not relaxed_set[c.name] then
+                    relaxed_set[c.name] = true
+                    local sub = filter_constraints(relaxed_set)
+
+                    local ex_ok, ex_vals = solve_exact(sub, max_iter)
+                    if ex_ok then
+                        local active, total = score_values(ex_vals)
+                        if not best_exact_active or active > best_exact_active or
+                            (active == best_exact_active and total > best_exact_total + 1e-6) then
+                            best_exact_name = c.name
+                            best_exact_vals = ex_vals
+                            best_exact_active = active
+                            best_exact_total = total
+                        end
+                    elseif not best_exact_name then
+                        local r_vals, r_surp = solve_relaxed(recipe_names, sub)
+                        if r_vals then
+                            local active, total = score_values(r_vals)
+                            if not best_rel_active or active > best_rel_active or
+                                (active == best_rel_active and total > best_rel_total + 1e-6) then
+                                best_rel_name = c.name
+                                best_rel_vals = r_vals
+                                best_rel_surp = r_surp
+                                best_rel_active = active
+                                best_rel_total = total
+                            end
+                        end
+                    end
+
+                    relaxed_set[c.name] = nil
+                end
+            end
+
+            if best_exact_name then
+                relaxed_set[best_exact_name] = true
+                best_values = best_exact_vals
+                best_surplus = nil
+                break
+            elseif best_rel_name then
+                relaxed_set[best_rel_name] = true
+                best_values = best_rel_vals
+                best_surplus = best_rel_surp
             else
-                local var = eq_var_names[i]
-                local value = 0
-                for n, v in pairs(eq) do
-                    if n ~= var then
-                        local var_value = var_values[n]
-                        if var_value then
-                            value = value - var_value * v
-                        end
-                    end
-                end
-                for n, v in pairs(eq) do
-                    if n ~= var then
-                        local var_value = var_values[n]
-                        if negative_values[n] then
-                            var_value = 0
-                            var_values[n] = 0
-                        elseif not var_value then
-                            if v > 0 then
-                                local limit = value / v
-                                if limit > 1 then
-                                    var_value = 1
-                                elseif math.abs(limit) >= 0.00001 then
-                                    --elseif limit >= 0.00001 then
-                                    var_value = limit
-                                else
-                                    var_value = 0
-                                end
-                            else
-                                var_value = 1
-                            end
-                            if var_value <= -0.00001 then
-                                negative_values[n] = true
-                                need_pass2 = true
-                                var_value = 0
-                            end
-                            var_values[n] = var_value
-                            value = value - var_value * v
-                        end
-                    end
-                end
-                ::skip::
-                if value < 0 and value > -0.00001 then
-                    value = 0
-                end
-                var_values[var] = value
-                if value > 1 then
-                    local to_change = { [var] = true }
-                    local need_process = true
-
-                    while need_process do
-                        need_process = false
-                        for j = i, #equations do
-                            for name, _ in pairs(equations[j]) do
-                                if not to_change[name] then
-                                    to_change[name] = true
-                                    need_process = true
-                                end
-                            end
-                        end
-                    end
-                    for name, _ in pairs(to_change) do
-                        var_values[name] = var_values[name] / value
-                    end
-                elseif value < 0 then
-                    need_pass2 = true
-                    for k = i, #equations - 1 do
-                        equations[k] = equations[k + 1]
-                        eq_var_names[k] = eq_var_names[k + 1]
-                    end
-                    equations[#equations] = eq
-                    eq_var_names[#equations] = var
-                    break
-                end
+                break
             end
         end
 
-        factory.var_values = var_values
-        iter = iter + 1
-        if not need_pass2 then
-            local all_null = true
-            for _, v in pairs(var_values) do
-                if math.abs(v) >= 0.001 then
-                    all_null = false
-                    break
-                end
-            end
-            if all_null then
-                need_pass2 = true
-            end
+        if not best_values then
+            best_values, best_surplus = solve_relaxed(recipe_names, relaxed_constraints)
         end
-        if need_pass2 and iter > max_iter then
-            -- Exact resolution failed: relax constraints (allow surplus, never deficit)
-            local relaxed_values, surplus = solve_relaxed(recipe_names, relaxed_constraints)
-            if relaxed_values then
-                var_values = relaxed_values
-                factory.var_values = var_values
-                factory.relaxed_products = surplus
-                need_pass2 = false
-            end
-        end
-        if not need_pass2 or iter > max_iter then
-            local ingredient_map = {}
-            local product_map = {}
 
-            local has_negative = false
-            for _, v in pairs(var_values) do
-                if v < 0 then
-                    has_negative = true
-                    break
+        if best_values then
+            var_values = best_values
+            factory.var_values = var_values
+            local final_relaxed = {}
+            if best_surplus then
+                for pname, s in pairs(best_surplus) do
+                    final_relaxed[pname] = s
                 end
             end
-            if has_negative then
-                local neg_parts = {}
-                for k, v in pairs(var_values) do
-                    if v < 0 then
-                        table.insert(neg_parts, k .. "=" .. tostring(v))
-                    end
-                end
-                local eq_parts = {}
-                for _, c in ipairs(relaxed_constraints) do
-                    local terms = {}
+            for _, c in ipairs(relaxed_constraints) do
+                if relaxed_set[c.name] then
+                    local net = 0
                     for r, v in pairs(c.equations) do
-                        table.insert(terms, r .. ":" .. tostring(v))
+                        net = net + v * (var_values[r] or 0)
                     end
-                    table.insert(eq_parts, c.name .. "{" .. table.concat(terms, ", ") .. "}")
-                end
-                log("[factory_analyzer] Negative solver value detected! iter=" .. tostring(iter) ..
-                    "/" .. tostring(max_iter) ..
-                    " need_pass2=" .. tostring(need_pass2) ..
-                    " relaxed=" .. tostring(factory.relaxed_products ~= nil) ..
-                    " neg=[" .. table.concat(neg_parts, ", ") .. "]" ..
-                    " constraints=[" .. table.concat(eq_parts, "; ") .. "]")
-            end
-
-            for _, machine in pairs(factory.machine_map) do
-                local solver_key = machine.solver_key or machine.recipe_name
-                if solver_key then
-                    local usage = var_values[solver_key]
-                    if usage then machine.usage = usage end
-                    for ingredient, count in pairs(machine.ingredients) do
-                        ingredient_map[ingredient] = (ingredient_map[ingredient] or 0) +
-                            count * machine.theorical_craft_s * machine.usage
-                    end
-                    for product, count in pairs(machine.products) do
-                        product_map[product] = (product_map[product] or 0) +
-                            count * machine.produced_craft_s * machine.usage
-                    end
+                    final_relaxed[c.name] = net
                 end
             end
-
-            local usage_map = {}
-            for n, count in pairs(product_map) do
-                local full_count = factory.theorical_product_map[n]
-                if full_count and full_count > 0 then
-                    usage_map[n] = count / full_count
-                end
-            end
-
-            factory.theorical_ingredient_map = ingredient_map
-            factory.theorical_product_map = product_map
-            factory.usage_map = usage_map
-            factory.solver_failure = need_pass2
-            return
+            factory.relaxed_products = final_relaxed
+            need_pass2 = false
         end
     end
+
+    -- Intermediates that are both produced and consumed but only have a single equation
+    -- (or no opposing producer/consumer) cannot be balanced internally and are implicitly relaxed.
+    for _, product in pairs(products) do
+        if product.output and product.input and
+            not (factory.free_products and factory.free_products[product.name]) and
+            (table_size(product.equations) == 1 or not has_producer_and_consumer(product.equations)) then
+            local net, scale = 0, 0
+            for r, v in pairs(product.equations) do
+                local x = var_values[r] or 0
+                net = net + v * x
+                scale = scale + math.abs(v) * x
+            end
+            if scale > 0 and math.abs(net) > 0.001 * scale then
+                factory.relaxed_products = factory.relaxed_products or {}
+                factory.relaxed_products[product.name] = net
+            end
+        end
+    end
+
+    local ingredient_map = {}
+    local product_map = {}
+
+    local has_negative = false
+    for _, v in pairs(var_values) do
+        if v < 0 then
+            has_negative = true
+            break
+        end
+    end
+    if has_negative then
+        local neg_parts = {}
+        for k, v in pairs(var_values) do
+            if v < 0 then
+                table.insert(neg_parts, k .. "=" .. tostring(v))
+            end
+        end
+        local eq_parts = {}
+        for _, c in ipairs(relaxed_constraints) do
+            local terms = {}
+            for r, v in pairs(c.equations) do
+                table.insert(terms, r .. ":" .. tostring(v))
+            end
+            table.insert(eq_parts, c.name .. "{" .. table.concat(terms, ", ") .. "}")
+        end
+        log("[factory_analyzer] Negative solver value detected! iter=" .. tostring(iter) ..
+            "/" .. tostring(max_iter) ..
+            " need_pass2=" .. tostring(need_pass2) ..
+            " relaxed=" .. tostring(factory.relaxed_products ~= nil) ..
+            " neg=[" .. table.concat(neg_parts, ", ") .. "]" ..
+            " constraints=[" .. table.concat(eq_parts, "; ") .. "]")
+    end
+
+    for _, machine in pairs(factory.machine_map) do
+        local solver_key = machine.solver_key or machine.recipe_name
+        if solver_key then
+            local usage = var_values[solver_key]
+            if usage then machine.usage = usage end
+            for ingredient, count in pairs(machine.ingredients) do
+                ingredient_map[ingredient] = (ingredient_map[ingredient] or 0) +
+                    count * machine.theorical_craft_s * machine.usage
+            end
+            for product, count in pairs(machine.products) do
+                product_map[product] = (product_map[product] or 0) +
+                    count * machine.produced_craft_s * machine.usage
+            end
+        end
+    end
+
+    local usage_map = {}
+    for n, count in pairs(product_map) do
+        local full_count = factory.theorical_product_map[n]
+        if full_count and full_count > 0 then
+            usage_map[n] = count / full_count
+        end
+    end
+
+    factory.theorical_ingredient_map = ingredient_map
+    factory.theorical_product_map = product_map
+    factory.usage_map = usage_map
+    factory.solver_failure = need_pass2
 end
 
 return Production
