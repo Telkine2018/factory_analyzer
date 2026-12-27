@@ -20,6 +20,9 @@ Date: 24. 12. 2026.
     - Support extra_count_fraction on recipe products
     - Display 3 decimal places for rates (and values below 2 in entity overlays) instead of 2
     - Hide beacons with no modules from the machine list in the Product panel
+    - Replace Ctrl+click on machine icons with a red cross remove button at the start of each machine line in the Product panel (Ctrl+click removes all machines with the same recipe)
+  Optimizations:
+    - Optimize the relaxed LP solver (sparse pivot updates, Dantzig's pivot rule with Bland's fallback, and shadow-price candidate filtering) and split fallback solving across ticks to avoid UI freezes and flickering on large selections
   Bugfixes:
     - Fix boiler and heat exchanger input/output fluid rate calculation when input and output fluids have different heat capacities (e.g. Krastorio 2)
     - Fix shared_probability calculation (use max - min instead of max)
