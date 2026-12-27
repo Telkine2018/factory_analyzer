@@ -506,13 +506,6 @@ tools.on_gui_click(prefix .. "_machine", ---@param e EventData.on_gui_click
         local machine = factory.machine_map[id]
         if not machine then return end
 
-        if e.control then
-            if machine.text_id then machine.text_id.destroy() end
-            factory.machine_map[id] = nil
-            factory.structure_change = true
-            return
-        end
-
         ---@type LuaEntity
         local entity = machine.entity
         if not entity.valid then return end
@@ -524,6 +517,47 @@ tools.on_gui_click(prefix .. "_machine", ---@param e EventData.on_gui_click
 
         Analyzer.clear_selected_machine(player)
         Analyzer.show_selected_machine(player, entity)
+    end)
+
+tools.on_gui_click(prefix .. "_remove_machine", ---@param e EventData.on_gui_click
+    function(e)
+        local player = game.players[e.player_index]
+        local vars = tools.get_vars(player)
+        ---@type Factory
+        local factory = vars.factory
+        if not factory then return end
+
+        local id = e.element.tags.id
+
+        ---@type Machine
+        local machine = factory.machine_map[id]
+        if not machine then return end
+
+        ---@param m Machine
+        local function remove_machine(m)
+            if m.text_id then m.text_id.destroy() end
+            if vars.selected_id and m.entity and m.entity.valid and vars.selected_id == m.entity.unit_number then
+                Analyzer.clear_selected_machine(player)
+            end
+            factory.machine_map[m.id] = nil
+        end
+
+        if e.control and machine.recipe_name then
+            local target_recipe = machine.recipe_name
+            local to_remove = {}
+            for _, m in pairs(factory.machine_map) do
+                if m.recipe_name == target_recipe then
+                    table.insert(to_remove, m)
+                end
+            end
+            for _, m in pairs(to_remove) do
+                remove_machine(m)
+            end
+        else
+            remove_machine(machine)
+        end
+
+        factory.structure_change = true
     end)
 
 tools.on_event(defines.events.on_gui_selection_state_changed,
@@ -613,10 +647,15 @@ function Analyzer.update_inner_panel(player, factory)
     Entities.update(factory)
 end
 
-function Analyzer.create(vars, entities)
+function Analyzer.create(vars, entities, player)
     local factory = Production.new_factory()
     factory.solver = vars.solver
     factory.onlytheoric = vars.onlytheoric
+    if vars.synthetic_view == nil and player then
+        local setting = player.mod_settings[prefix .. "-full_view"]
+        vars.synthetic_view = setting and (not setting.value) or false
+    end
+    factory.synthetic_view = vars.synthetic_view
     factory.itempers = vars.itempers
     factory.unit_coef = unit_coefs[vars.unit_index or 1]
     factory.unit_label = unit_labels[vars.unit_index or 1]
@@ -636,7 +675,7 @@ local function on_player_selected_area(event)
     local vars = tools.get_vars(player)
     if vars.factory then Entities.clear(vars.factory) end
 
-    local factory = Analyzer.create(vars, event.entities)
+    local factory = Analyzer.create(vars, event.entities, player)
     local frame = Analyzer.create_frame(player, factory)
     Summary.update(frame, factory)
     Analyzer.clear_buttons(player)
@@ -651,7 +690,7 @@ local function on_player_alt_selected_area(event)
     local vars = tools.get_vars(player)
     local factory = vars.factory
     if not factory then
-        factory = Analyzer.create(vars, event.entities)
+        factory = Analyzer.create(vars, event.entities, player)
     else
         Production.add_to_selection(factory, event.entities)
     end
@@ -665,6 +704,24 @@ tools.on_event(defines.events.on_player_selected_area, on_player_selected_area)
 
 tools.on_event(defines.events.on_player_alt_selected_area,
     on_player_alt_selected_area)
+
+tools.on_nth_tick(6, function()
+    for _, player in pairs(game.players) do
+        local vars = tools.get_vars(player)
+        ---@type Factory
+        local factory = vars.factory
+        if factory and factory.solver and factory.solver_state then
+            if Production.step_solver(factory) then
+                local frame = player.gui.screen[frame_name]
+                if frame and frame.valid then
+                    Analyzer.update_inner_panel(player, factory)
+                else
+                    Entities.update(factory)
+                end
+            end
+        end
+    end
+end)
 
 tools.on_nth_tick(10, function()
     for _, player in pairs(game.players) do
@@ -692,7 +749,9 @@ tools.on_nth_tick(10, function()
                 if not factory.last_compute or
                     (factory.last_compute + delay <= tick) then
                     Production.compute_production(factory, period == 0)
-                    Analyzer.update_inner_panel(player, factory)
+                    if not factory.solver_state then
+                        Analyzer.update_inner_panel(player, factory)
+                    end
                     if progress then progress.caption = "" end
                 elseif factory.tick then
                     if progress then

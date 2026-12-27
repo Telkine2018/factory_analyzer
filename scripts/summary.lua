@@ -652,10 +652,28 @@ local function update_pollution_table(container, factory)
 end
 
 ---@param factory Factory
+---@param name string
+---@return boolean
+local function is_product_balanced(factory, name)
+    local unit_coef = factory.unit_coef or 1
+    local t_consume = unit_coef * (factory.theorical_ingredient_map[name] or 0)
+    local t_produce = unit_coef * (factory.theorical_product_map[name] or 0)
+
+    local net = t_produce - t_consume
+    local is_unbalanced = (t_consume == 0 and t_produce > 0) or (t_produce == 0 and t_consume > 0) or
+        (t_consume > 0 and t_produce > 0 and math.abs(net) >= 0.001)
+    return not is_unbalanced
+end
+
+---@param factory Factory
 ---@param inner_frame LuaGuiElement
 function Summary.create(factory, inner_frame)
     local solver = factory.solver
     local onlytheoric = factory.onlytheoric
+    local synthetic_view = factory.synthetic_view or false
+    local player = game.players[inner_frame.player_index]
+    local show_name_setting = player and player.mod_settings[prefix .. "-show_product_name"]
+    local show_product_name = show_name_setting == nil and true or show_name_setting.value
     inner_frame.clear()
 
     ---@type LuaGuiElement
@@ -672,7 +690,7 @@ function Summary.create(factory, inner_frame)
     local has4 = not (onlytheoric) or solver
     inner_frame.tags = { mode = "global" }
 
-    if has4 then
+    if has4 and not synthetic_view then
         element = info_table.add { type = "label" }
         element.style.minimal_width = 30
 
@@ -685,14 +703,24 @@ function Summary.create(factory, inner_frame)
     local summary_table = inner_frame.add {
         type = "table",
         direction = "vertical",
-        column_count = 4 + (has4 and 1 or 0),
+        column_count = (synthetic_view and 2 or 4) + (has4 and 1 or 0),
         name = "summary_table"
     }
     summary_table.vertical_centering = false
     summary_table.draw_horizontal_line_after_headers = true
 
     -- Headers
-    local element = summary_table.add { type = "label" }
+    local synthetic_btn = summary_table.add {
+        type = "button",
+        name = prefix .. ".synthetic_view",
+        caption = "+",
+        style = "tool_button",
+        tooltip = { prefix .. ".synthetic_view_tooltip" },
+        auto_toggle = true,
+        toggled = not synthetic_view
+    }
+    synthetic_btn.style.size = 24
+    synthetic_btn.style.padding = 0
 
     ---@param name string
     ---@param w integer?
@@ -708,8 +736,10 @@ function Summary.create(factory, inner_frame)
         element.style.font_color = header_color
     end
 
-    add_label("produced_rate")
-    add_label("consumed_rate")
+    if not synthetic_view then
+        add_label("produced_rate")
+        add_label("consumed_rate")
+    end
     add_label("net_rate", usage_w)
     if has4 then add_label("usage", usage_w) end
 
@@ -768,9 +798,19 @@ function Summary.create(factory, inner_frame)
             }
             update_unlink_button(unlink_btn, is_free, is_relaxed)
         end
+        if show_product_name then
+            local name_label = flow.add {
+                type = "label",
+                caption = p.label
+            }
+            name_label.style.left_margin = 6
+            name_label.style.right_margin = 10
+        end
 
-        add_empty_slot(p.product .. "/produced")
-        add_empty_slot(p.product .. "/consumed")
+        if not synthetic_view then
+            add_empty_slot(p.product .. "/produced")
+            add_empty_slot(p.product .. "/consumed")
+        end
         local net_label = summary_table.add {
             type = "label",
             name = p.product .. "/net"
@@ -845,6 +885,17 @@ function Summary.create(factory, inner_frame)
     table.sort(intermediates, product_compare)
     table.sort(consumed, product_compare)
 
+    local function filter_list(list)
+        if not synthetic_view then return list end
+        local filtered = {}
+        for _, p in pairs(list) do
+            if not is_product_balanced(factory, p.product) then
+                table.insert(filtered, p)
+            end
+        end
+        return filtered
+    end
+
     local function table_inject(list, is_intermediate)
         for _, p in pairs(list) do
             add_slot(p, is_intermediate)
@@ -854,18 +905,28 @@ function Summary.create(factory, inner_frame)
     local function table_sep()
         summary_table.add { type = "line" }
         summary_table.add { type = "line" }
-        summary_table.add { type = "line" }
-        summary_table.add { type = "line" }
+        if not synthetic_view then
+            summary_table.add { type = "line" }
+            summary_table.add { type = "line" }
+        end
         if has4 then
             summary_table.add { type = "line" }
         end
     end
 
-    table_inject(produced)
-    table_sep()
-    table_inject(intermediates, true)
-    table_sep()
-    table_inject(consumed)
+    local visible_produced = filter_list(produced)
+    local visible_intermediates = filter_list(intermediates)
+    local visible_consumed = filter_list(consumed)
+
+    table_inject(visible_produced)
+    if #visible_produced > 0 and (#visible_intermediates > 0 or #visible_consumed > 0) then
+        table_sep()
+    end
+    table_inject(visible_intermediates, true)
+    if #visible_intermediates > 0 and #visible_consumed > 0 then
+        table_sep()
+    end
+    table_inject(visible_consumed)
 
     local energy_line = inner_frame.add { type = "line", name = "energy_line" }
     energy_line.style.top_margin = 10
@@ -906,6 +967,33 @@ end
 function Summary.update(frame, factory)
     local summary_table = tools.get_child(frame, "summary_table")
     if not summary_table then return end
+
+    if factory.synthetic_view then
+        local needs_rebuild = false
+        for name, _ in pairs(factory.theorical_ingredient_map) do
+            local row_exists = summary_table[name .. "/flow"] ~= nil
+            if row_exists == is_product_balanced(factory, name) then
+                needs_rebuild = true
+                break
+            end
+        end
+        if not needs_rebuild then
+            for name, _ in pairs(factory.theorical_product_map) do
+                if not factory.theorical_ingredient_map[name] then
+                    local row_exists = summary_table[name .. "/flow"] ~= nil
+                    if row_exists == is_product_balanced(factory, name) then
+                        needs_rebuild = true
+                        break
+                    end
+                end
+            end
+        end
+        if needs_rebuild and summary_table.parent then
+            Summary.create(factory, summary_table.parent)
+            summary_table = tools.get_child(frame, "summary_table")
+            if not summary_table then return end
+        end
+    end
 
     local solver = factory.solver
     local function set_label_rate(field_name, real, theorical, unit_suffix)
@@ -997,6 +1085,64 @@ function Summary.update(frame, factory)
         update_pollution_table(summary_table.parent, factory)
     end
 end
+
+tools.on_gui_click(prefix .. ".synthetic_view",
+    ---@param e EventData.on_gui_click
+    function(e)
+        if not (e.element and e.element.valid) then return end
+        local player = game.players[e.player_index]
+        local vars = tools.get_vars(player)
+        local factory = vars.factory
+        if not factory then return end
+
+        local is_synthetic = not (factory.synthetic_view or false)
+        factory.synthetic_view = is_synthetic
+        vars.synthetic_view = is_synthetic
+        local player_settings = settings.get_player_settings(player)
+        if player_settings[prefix .. "-full_view"] then
+            player_settings[prefix .. "-full_view"] = { value = not is_synthetic }
+        end
+
+        local frame = player.gui.screen[commons.frame_name]
+        if not frame then return end
+        local inner_frame = tools.get_child(frame, "inner_frame")
+        if not inner_frame then return end
+
+        Summary.create(factory, inner_frame)
+        Summary.update(frame, factory)
+    end
+)
+
+tools.on_event(defines.events.on_runtime_mod_setting_changed,
+    ---@param e EventData.on_runtime_mod_setting_changed
+    function(e)
+        if not e.player_index then return end
+        if e.setting ~= prefix .. "-full_view" and e.setting ~= prefix .. "-show_product_name" then return end
+
+        local player = game.players[e.player_index]
+        local vars = tools.get_vars(player)
+        if e.setting == prefix .. "-full_view" then
+            local setting = player.mod_settings[prefix .. "-full_view"]
+            if not setting then return end
+            local is_synthetic = not setting.value
+            vars.synthetic_view = is_synthetic
+            if vars.factory then
+                vars.factory.synthetic_view = is_synthetic
+            end
+        end
+
+        if vars.factory then
+            local frame = player.gui.screen[commons.frame_name]
+            if frame then
+                local inner_frame = tools.get_child(frame, "inner_frame")
+                if inner_frame and inner_frame.tags.mode == "global" then
+                    Summary.create(vars.factory, inner_frame)
+                    Summary.update(frame, vars.factory)
+                end
+            end
+        end
+    end
+)
 
 tools.on_gui_click(prefix .. ".unlink",
     ---@param e EventData.on_gui_click

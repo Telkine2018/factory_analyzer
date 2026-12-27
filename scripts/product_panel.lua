@@ -301,6 +301,20 @@ function ProductPanel.create(inner_frame, factory, product)
                 direction = "horizontal",
                 name = "label_flow_" .. machine.id
             }
+            label_flow.style.vertical_align = "center"
+            local remove_button = label_flow.add {
+                type = "sprite-button",
+                sprite = "utility/close",
+                hovered_sprite = "utility/close_black",
+                style = "tool_button_red",
+                name = prefix .. "_remove_machine",
+                mouse_button_filter = { "left" },
+                tooltip = { prefix .. ".remove_machine_tooltip" }
+            }
+            remove_button.style.size = 20
+            remove_button.style.padding = 2
+            remove_button.style.right_margin = 2
+            remove_button.tags = { id = machine.id }
             local machine_button = label_flow.add {
                 type = "choose-elem-button",
                 elem_type = "item",

@@ -66,6 +66,7 @@ local tools = require("scripts.tools")
 ---@field usage_map table<string, number>
 ---@field solver boolean        @ Use solver
 ---@field onlytheoric boolean   @ Display theoric values
+---@field synthetic_view boolean? @ Use synthetic view in summary
 ---@field itempers boolean      @ Display i/s on map
 ---@field unit_coef number      @ Unit coef
 ---@field unit_label string     @ Unit label

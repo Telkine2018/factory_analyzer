@@ -1600,7 +1600,16 @@ function Production.load_structure(factory, entities)
     factory.machines = machines
     factory.theorical_product_map = product_map
     factory.theorical_ingredient_map = ingredient_map
-    if factory.solver then Production.solve(factory) end
+    if factory.solver then
+        if factory.solver_state and not factory.structure_change then
+            Production.reapply_solver_state(factory)
+        else
+            factory.solver_state = nil
+            Production.solve(factory)
+        end
+    else
+        factory.solver_state = nil
+    end
     compute_energy_map(factory)
     compute_pollution_map(factory)
     return factory
@@ -2110,15 +2119,27 @@ local function solve_relaxed(recipe_names, constraints)
 
     local eps = 1e-9
     local max_pivot = 50 * (rows + cols)
+    local bland_threshold = 3 * rows
     local pivot_count = 0
     local stop_reason = "max_pivot"
     for _ = 1, max_pivot do
-        -- Bland's rule (no cycling: many rows are degenerate with b = 0)
         local enter
-        for j = 1, cols do
-            if z[j] < -eps then
-                enter = j
-                break
+        if pivot_count < bland_threshold then
+            -- Dantzig's rule (steepest reduced cost) for fast convergence
+            local min_z = -eps
+            for j = 1, cols do
+                if z[j] < min_z then
+                    min_z = z[j]
+                    enter = j
+                end
+            end
+        else
+            -- Bland's rule fallback to guarantee no cycling on degenerate pivots
+            for j = 1, cols do
+                if z[j] < -eps then
+                    enter = j
+                    break
+                end
             end
         end
         if not enter then
@@ -2145,20 +2166,39 @@ local function solve_relaxed(recipe_names, constraints)
 
         local prow = T[leave]
         local pv = prow[enter]
-        for j = 1, cols do prow[j] = prow[j] / pv end
+        local nz_cols = {}
+        local nz_count = 0
+        for j = 1, cols do
+            local v = prow[j]
+            if v ~= 0 then
+                v = v / pv
+                prow[j] = v
+                nz_count = nz_count + 1
+                nz_cols[nz_count] = j
+            end
+        end
         b[leave] = b[leave] / pv
+        local b_leave = b[leave]
         for i = 1, rows do
             if i ~= leave then
-                local f = T[i][enter]
+                local row = T[i]
+                local f = row[enter]
                 if f ~= 0 then
-                    local row = T[i]
-                    for j = 1, cols do row[j] = row[j] - f * prow[j] end
-                    b[i] = b[i] - f * b[leave]
+                    for k = 1, nz_count do
+                        local j = nz_cols[k]
+                        row[j] = row[j] - f * prow[j]
+                    end
+                    b[i] = b[i] - f * b_leave
                 end
             end
         end
         local f = z[enter]
-        for j = 1, cols do z[j] = z[j] - f * prow[j] end
+        if f ~= 0 then
+            for k = 1, nz_count do
+                local j = nz_cols[k]
+                z[j] = z[j] - f * prow[j]
+            end
+        end
         basis[leave] = enter
     end
 
@@ -2186,7 +2226,14 @@ local function solve_relaxed(recipe_names, constraints)
             surplus[c.name] = s
         end
     end
-    return values, surplus
+    local shadow_prices = {}
+    for i, c in ipairs(constraints) do
+        local sp = z[n + i]
+        if sp > eps then
+            shadow_prices[c.name] = sp
+        end
+    end
+    return values, surplus, shadow_prices
 end
 
 ---@param constraints {name:string, equations:table<string, number>}[]
@@ -2371,11 +2418,182 @@ local function solve_exact(constraints, max_iter)
     end
 end
 
+---@param vals table<string, number>
+---@return integer active
+---@return number total
+local function score_solver_values(vals)
+    local active, total = 0, 0
+    for _, v in pairs(vals) do
+        if v >= 0.001 then
+            active = active + 1
+            total = total + v
+        end
+    end
+    return active, total
+end
+
+---@param constraints {name:string, equations:table<string, number>}[]
+---@param excluded table<string, boolean>
+---@return {name:string, equations:table<string, number>}[]
+local function filter_solver_constraints(constraints, excluded)
+    local filtered = {}
+    for _, c in ipairs(constraints) do
+        if not excluded[c.name] then
+            table.insert(filtered, c)
+        end
+    end
+    return filtered
+end
+
+---@param eqs table<string, number>
+---@return boolean
+local function has_producer_and_consumer(eqs)
+    local maxv = 0
+    for _, v in pairs(eqs) do
+        if math.abs(v) > maxv then maxv = math.abs(v) end
+    end
+    local eps = maxv * 0.000001
+    local has_pos, has_neg = false, false
+    for _, v in pairs(eqs) do
+        if v > eps then
+            has_pos = true
+        elseif v < -eps then
+            has_neg = true
+        end
+    end
+    return has_pos and has_neg
+end
+
+---@param factory Factory
+---@param var_values table<string, number>
+---@param products table<string, ProductNode>
+---@param relaxed_constraints {name:string, equations:table<string, number>}[]
+---@param relaxed_set table<string, boolean>?
+---@param best_surplus table<string, number>?
+---@param need_pass2 boolean
+---@param iter integer?
+---@param max_iter integer?
+local function apply_solver_result(factory, var_values, products, relaxed_constraints, relaxed_set, best_surplus, need_pass2, iter, max_iter)
+    factory.var_values = var_values
+
+    if best_surplus or (relaxed_set and next(relaxed_set)) then
+        local final_relaxed = {}
+        if best_surplus then
+            for pname, s in pairs(best_surplus) do
+                final_relaxed[pname] = s
+            end
+        end
+        if relaxed_set then
+            for _, c in ipairs(relaxed_constraints) do
+                if relaxed_set[c.name] then
+                    local net = 0
+                    for r, v in pairs(c.equations) do
+                        net = net + v * (var_values[r] or 0)
+                    end
+                    final_relaxed[c.name] = net
+                end
+            end
+        end
+        factory.relaxed_products = final_relaxed
+    else
+        factory.relaxed_products = nil
+    end
+
+    -- Intermediates that are both produced and consumed but only have a single equation
+    -- (or no opposing producer/consumer) cannot be balanced internally and are implicitly relaxed.
+    for _, product in pairs(products) do
+        if product.output and product.input and
+            not (factory.free_products and factory.free_products[product.name]) and
+            (table_size(product.equations) == 1 or not has_producer_and_consumer(product.equations)) then
+            local net, scale = 0, 0
+            for r, v in pairs(product.equations) do
+                local x = var_values[r] or 0
+                net = net + v * x
+                scale = scale + math.abs(v) * x
+            end
+            if scale > 0 and math.abs(net) > 0.001 * scale then
+                factory.relaxed_products = factory.relaxed_products or {}
+                factory.relaxed_products[product.name] = net
+            end
+        end
+    end
+
+    local has_negative = false
+    for _, v in pairs(var_values) do
+        if v < 0 then
+            has_negative = true
+            break
+        end
+    end
+    if has_negative then
+        local neg_parts = {}
+        for k, v in pairs(var_values) do
+            if v < 0 then
+                table.insert(neg_parts, k .. "=" .. tostring(v))
+            end
+        end
+        local eq_parts = {}
+        for _, c in ipairs(relaxed_constraints) do
+            local terms = {}
+            for r, v in pairs(c.equations) do
+                table.insert(terms, r .. ":" .. tostring(v))
+            end
+            table.insert(eq_parts, c.name .. "{" .. table.concat(terms, ", ") .. "}")
+        end
+        log("[factory_analyzer] Negative solver value detected! iter=" .. tostring(iter) ..
+            "/" .. tostring(max_iter) ..
+            " need_pass2=" .. tostring(need_pass2) ..
+            " relaxed=" .. tostring(factory.relaxed_products ~= nil) ..
+            " neg=[" .. table.concat(neg_parts, ", ") .. "]" ..
+            " constraints=[" .. table.concat(eq_parts, "; ") .. "]")
+    end
+
+    local ingredient_map = {}
+    local product_map = {}
+    for _, machine in pairs(factory.machine_map) do
+        local solver_key = machine.solver_key or machine.recipe_name
+        if solver_key then
+            local usage = var_values[solver_key]
+            if usage then machine.usage = usage end
+            for ingredient, count in pairs(machine.ingredients) do
+                ingredient_map[ingredient] = (ingredient_map[ingredient] or 0) +
+                    count * machine.theorical_craft_s * machine.usage
+            end
+            for product, count in pairs(machine.products) do
+                product_map[product] = (product_map[product] or 0) +
+                    count * machine.produced_craft_s * machine.usage
+            end
+        end
+    end
+
+    local usage_map = {}
+    for n, count in pairs(product_map) do
+        local full_count = factory.theorical_product_map[n]
+        if full_count and full_count > 0 then
+            usage_map[n] = count / full_count
+        end
+    end
+
+    factory.theorical_ingredient_map = ingredient_map
+    factory.theorical_product_map = product_map
+    factory.usage_map = usage_map
+    factory.solver_failure = need_pass2
+end
+
+---@param factory Factory
+function Production.reapply_solver_state(factory)
+    local st = factory.solver_state
+    if not st or not st.best_values then return end
+    apply_solver_result(factory, st.best_values, st.products, st.relaxed_constraints,
+        st.relaxed_set, st.best_surplus, st.need_pass2, st.iter, st.max_iter)
+end
+
 ---@param factory Factory
 function Production.solve(factory)
     -- if true then return end
     factory.usage_map = nil
     factory.relaxed_products = nil
+    factory.solver_state = nil
 
     ---@type table<string, ProductNode>
     local products = {}
@@ -2417,29 +2635,6 @@ function Production.solve(factory)
     local equations = {}
     local product_names = {}
 
-    -- A constraint (production = consumption) is only meaningful if at least one recipe
-    -- is a net producer and another one a net consumer of the product.
-    -- Ex: asteroid crushing consumes 1 chunk and returns 0.2 chunk => net consumer only,
-    -- the chunk is in fact a raw input and must not be constrained.
-    ---@param eqs table<string, number>
-    ---@return boolean
-    local function has_producer_and_consumer(eqs)
-        local maxv = 0
-        for _, v in pairs(eqs) do
-            if math.abs(v) > maxv then maxv = math.abs(v) end
-        end
-        local eps = maxv * 0.000001
-        local has_pos, has_neg = false, false
-        for _, v in pairs(eqs) do
-            if v > eps then
-                has_pos = true
-            elseif v < -eps then
-                has_neg = true
-            end
-        end
-        return has_pos and has_neg
-    end
-
     for _, product in pairs(products) do
         if product.output then
             if product.input then
@@ -2466,196 +2661,189 @@ function Production.solve(factory)
 
     local max_iter = settings.global[commons.prefix .. "-solver_iteration"].value
     local ok, var_values, iter, need_pass2 = solve_exact(relaxed_constraints, max_iter)
-    factory.var_values = var_values
+    if ok then
+        apply_solver_result(factory, var_values, products, relaxed_constraints, nil, nil, need_pass2, iter, max_iter)
+        return
+    end
 
-    if not ok then
-        -- Exact resolution failed:
-        -- Greedily drop constraints one at a time, preferring solutions that keep
-        -- the most recipes active (and highest total usage), using solve_exact first
-        -- and solve_relaxed as fallback if multiple drops are needed.
-        local function score_values(vals)
-            local active, total = 0, 0
-            for _, v in pairs(vals) do
-                if v >= 0.001 then
-                    active = active + 1
-                    total = total + v
-                end
-            end
-            return active, total
-        end
+    -- Exact resolution failed: compute an immediate initial relaxed solution, then refine incrementally
+    local best_values, best_surplus, cur_shadow = solve_relaxed(recipe_names, relaxed_constraints)
+    local init_values = best_values or var_values
+    local init_need_pass2 = best_values == nil and need_pass2 or false
+    apply_solver_result(factory, init_values, products, relaxed_constraints, nil, best_surplus, init_need_pass2, iter, max_iter)
 
-        local function filter_constraints(excluded)
-            local filtered = {}
-            for _, c in ipairs(relaxed_constraints) do
-                if not excluded[c.name] then
-                    table.insert(filtered, c)
-                end
-            end
-            return filtered
-        end
+    local max_drop_steps = (#relaxed_constraints > 40) and 10 or math.min(#relaxed_constraints, 16)
+    local max_candidates_per_step = (#relaxed_constraints > 40) and 8 or 15
+    if #relaxed_constraints > 0 and max_drop_steps > 0 then
+        factory.solver_state = {
+            phase = "exact",
+            step = 1,
+            max_steps = max_drop_steps,
+            max_candidates = max_candidates_per_step,
+            exact_idx = 1,
+            rel_idx = 1,
+            relaxed_constraints = relaxed_constraints,
+            recipe_names = recipe_names,
+            products = products,
+            max_iter = max_iter,
+            iter = iter,
+            need_pass2 = init_need_pass2,
+            relaxed_set = {},
+            best_values = init_values,
+            best_surplus = best_surplus,
+            cur_shadow = cur_shadow
+        }
+    end
+end
 
-        local relaxed_set = {}
-        local best_values, best_surplus
+local exact_batch_size = 15
 
-        for _ = 1, #relaxed_constraints do
-            local best_exact_name, best_exact_vals, best_exact_active, best_exact_total
-            local best_rel_name, best_rel_vals, best_rel_surp, best_rel_active, best_rel_total
+---@param factory Factory
+---@return boolean updated
+function Production.step_solver(factory)
+    local st = factory.solver_state
+    if not st then return false end
 
-            for _, c in ipairs(relaxed_constraints) do
-                if not relaxed_set[c.name] then
-                    relaxed_set[c.name] = true
-                    local sub = filter_constraints(relaxed_set)
+    local relaxed_constraints = st.relaxed_constraints
+    local relaxed_set = st.relaxed_set
 
-                    local ex_ok, ex_vals = solve_exact(sub, max_iter)
-                    if ex_ok then
-                        local active, total = score_values(ex_vals)
-                        if not best_exact_active or active > best_exact_active or
-                            (active == best_exact_active and total > best_exact_total + 1e-6) then
-                            best_exact_name = c.name
-                            best_exact_vals = ex_vals
-                            best_exact_active = active
-                            best_exact_total = total
-                        end
-                    elseif not best_exact_name then
-                        local r_vals, r_surp = solve_relaxed(recipe_names, sub)
-                        if r_vals then
-                            local active, total = score_values(r_vals)
-                            if not best_rel_active or active > best_rel_active or
-                                (active == best_rel_active and total > best_rel_total + 1e-6) then
-                                best_rel_name = c.name
-                                best_rel_vals = r_vals
-                                best_rel_surp = r_surp
-                                best_rel_active = active
-                                best_rel_total = total
-                            end
-                        end
+    if st.phase == "exact" then
+        local total_c = #relaxed_constraints
+        local end_idx = math.min(total_c, st.exact_idx + exact_batch_size - 1)
+        for i = st.exact_idx, end_idx do
+            local c = relaxed_constraints[i]
+            if not relaxed_set[c.name] then
+                relaxed_set[c.name] = true
+                local sub = filter_solver_constraints(relaxed_constraints, relaxed_set)
+                local ex_ok, ex_vals = solve_exact(sub, st.max_iter)
+                if ex_ok then
+                    local active, total = score_solver_values(ex_vals)
+                    if not st.best_exact_active or active > st.best_exact_active or
+                        (active == st.best_exact_active and total > st.best_exact_total + 1e-6) then
+                        st.best_exact_name = c.name
+                        st.best_exact_vals = ex_vals
+                        st.best_exact_active = active
+                        st.best_exact_total = total
                     end
-
-                    relaxed_set[c.name] = nil
                 end
-            end
-
-            if best_exact_name then
-                relaxed_set[best_exact_name] = true
-                best_values = best_exact_vals
-                best_surplus = nil
-                break
-            elseif best_rel_name then
-                relaxed_set[best_rel_name] = true
-                best_values = best_rel_vals
-                best_surplus = best_rel_surp
-            else
-                break
+                relaxed_set[c.name] = nil
             end
         end
 
-        if not best_values then
-            best_values, best_surplus = solve_relaxed(recipe_names, relaxed_constraints)
+        st.exact_idx = end_idx + 1
+        if st.exact_idx <= total_c then
+            return false
         end
 
-        if best_values then
-            var_values = best_values
-            factory.var_values = var_values
-            local final_relaxed = {}
-            if best_surplus then
-                for pname, s in pairs(best_surplus) do
-                    final_relaxed[pname] = s
-                end
-            end
-            for _, c in ipairs(relaxed_constraints) do
-                if relaxed_set[c.name] then
-                    local net = 0
-                    for r, v in pairs(c.equations) do
-                        net = net + v * (var_values[r] or 0)
-                    end
-                    final_relaxed[c.name] = net
-                end
-            end
-            factory.relaxed_products = final_relaxed
-            need_pass2 = false
+        if st.best_exact_name then
+            relaxed_set[st.best_exact_name] = true
+            apply_solver_result(factory, st.best_exact_vals, st.products, relaxed_constraints,
+                relaxed_set, nil, false, st.iter, st.max_iter)
+            compute_energy_map(factory)
+            compute_pollution_map(factory)
+            factory.solver_state = nil
+            return true
         end
-    end
 
-    -- Intermediates that are both produced and consumed but only have a single equation
-    -- (or no opposing producer/consumer) cannot be balanced internally and are implicitly relaxed.
-    for _, product in pairs(products) do
-        if product.output and product.input and
-            not (factory.free_products and factory.free_products[product.name]) and
-            (table_size(product.equations) == 1 or not has_producer_and_consumer(product.equations)) then
-            local net, scale = 0, 0
-            for r, v in pairs(product.equations) do
-                local x = var_values[r] or 0
-                net = net + v * x
-                scale = scale + math.abs(v) * x
-            end
-            if scale > 0 and math.abs(net) > 0.001 * scale then
-                factory.relaxed_products = factory.relaxed_products or {}
-                factory.relaxed_products[product.name] = net
-            end
+        -- Prepare relaxed candidates for this step
+        if not st.cur_shadow or not next(st.cur_shadow) then
+            apply_solver_result(factory, st.best_values, st.products, relaxed_constraints,
+                relaxed_set, st.best_surplus, false, st.iter, st.max_iter)
+            compute_energy_map(factory)
+            compute_pollution_map(factory)
+            factory.solver_state = nil
+            return true
         end
-    end
 
-    local ingredient_map = {}
-    local product_map = {}
-
-    local has_negative = false
-    for _, v in pairs(var_values) do
-        if v < 0 then
-            has_negative = true
-            break
-        end
-    end
-    if has_negative then
-        local neg_parts = {}
-        for k, v in pairs(var_values) do
-            if v < 0 then
-                table.insert(neg_parts, k .. "=" .. tostring(v))
-            end
-        end
-        local eq_parts = {}
+        local candidates = {}
         for _, c in ipairs(relaxed_constraints) do
-            local terms = {}
-            for r, v in pairs(c.equations) do
-                table.insert(terms, r .. ":" .. tostring(v))
-            end
-            table.insert(eq_parts, c.name .. "{" .. table.concat(terms, ", ") .. "}")
-        end
-        log("[factory_analyzer] Negative solver value detected! iter=" .. tostring(iter) ..
-            "/" .. tostring(max_iter) ..
-            " need_pass2=" .. tostring(need_pass2) ..
-            " relaxed=" .. tostring(factory.relaxed_products ~= nil) ..
-            " neg=[" .. table.concat(neg_parts, ", ") .. "]" ..
-            " constraints=[" .. table.concat(eq_parts, "; ") .. "]")
-    end
-
-    for _, machine in pairs(factory.machine_map) do
-        local solver_key = machine.solver_key or machine.recipe_name
-        if solver_key then
-            local usage = var_values[solver_key]
-            if usage then machine.usage = usage end
-            for ingredient, count in pairs(machine.ingredients) do
-                ingredient_map[ingredient] = (ingredient_map[ingredient] or 0) +
-                    count * machine.theorical_craft_s * machine.usage
-            end
-            for product, count in pairs(machine.products) do
-                product_map[product] = (product_map[product] or 0) +
-                    count * machine.produced_craft_s * machine.usage
+            local sp = not relaxed_set[c.name] and st.cur_shadow[c.name]
+            if sp then
+                table.insert(candidates, { c = c, sp = sp })
             end
         end
+        if #candidates == 0 then
+            apply_solver_result(factory, st.best_values, st.products, relaxed_constraints,
+                relaxed_set, st.best_surplus, false, st.iter, st.max_iter)
+            compute_energy_map(factory)
+            compute_pollution_map(factory)
+            factory.solver_state = nil
+            return true
+        end
+        table.sort(candidates, function(a, b) return a.sp > b.sp end)
+
+        st.candidates = candidates
+        st.limit = math.min(#candidates, st.max_candidates)
+        st.rel_idx = 1
+        st.best_rel_name = nil
+        st.best_rel_vals = nil
+        st.best_rel_surp = nil
+        st.best_rel_shadow = nil
+        st.best_rel_active = nil
+        st.best_rel_total = nil
+        st.phase = "relaxed"
+        return false
     end
 
-    local usage_map = {}
-    for n, count in pairs(product_map) do
-        local full_count = factory.theorical_product_map[n]
-        if full_count and full_count > 0 then
-            usage_map[n] = count / full_count
+    if st.phase == "relaxed" then
+        local c = st.candidates[st.rel_idx].c
+        relaxed_set[c.name] = true
+        local sub = filter_solver_constraints(relaxed_constraints, relaxed_set)
+        local r_vals, r_surp, r_shadow = solve_relaxed(st.recipe_names, sub)
+        if r_vals then
+            local active, total = score_solver_values(r_vals)
+            if not st.best_rel_active or active > st.best_rel_active or
+                (active == st.best_rel_active and total > st.best_rel_total + 1e-6) then
+                st.best_rel_name = c.name
+                st.best_rel_vals = r_vals
+                st.best_rel_surp = r_surp
+                st.best_rel_shadow = r_shadow
+                st.best_rel_active = active
+                st.best_rel_total = total
+            end
+        end
+        relaxed_set[c.name] = nil
+
+        st.rel_idx = st.rel_idx + 1
+        if st.rel_idx <= st.limit then
+            return false
+        end
+
+        if st.best_rel_name then
+            relaxed_set[st.best_rel_name] = true
+            st.best_values = st.best_rel_vals
+            st.best_surplus = st.best_rel_surp
+            st.cur_shadow = st.best_rel_shadow
+
+            st.step = st.step + 1
+            if st.step <= st.max_steps then
+                st.phase = "exact"
+                st.exact_idx = 1
+                st.best_exact_name = nil
+                st.best_exact_vals = nil
+                st.best_exact_active = nil
+                st.best_exact_total = nil
+                return false
+            else
+                apply_solver_result(factory, st.best_values, st.products, relaxed_constraints,
+                    relaxed_set, st.best_surplus, false, st.iter, st.max_iter)
+                compute_energy_map(factory)
+                compute_pollution_map(factory)
+                factory.solver_state = nil
+                return true
+            end
+        else
+            apply_solver_result(factory, st.best_values, st.products, relaxed_constraints,
+                relaxed_set, st.best_surplus, false, st.iter, st.max_iter)
+            compute_energy_map(factory)
+            compute_pollution_map(factory)
+            factory.solver_state = nil
+            return true
         end
     end
 
-    factory.theorical_ingredient_map = ingredient_map
-    factory.theorical_product_map = product_map
-    factory.usage_map = usage_map
-    factory.solver_failure = need_pass2
+    factory.solver_state = nil
+    return false
 end
 
 return Production
