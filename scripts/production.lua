@@ -1999,6 +1999,27 @@ function Production.compute_production(factory, full)
 end
 
 ---@param factory Factory
+---@param machine Machine
+---@return number?
+function Production.get_machine_usage(factory, machine)
+    if factory.onlytheoric then
+        return machine.usage
+    elseif factory.solver then
+        if machine.produced_craft_s and machine.produced_craft_s > 0 and machine.craft_per_s and machine.usage and machine.usage > 0 then
+            return machine.craft_per_s / machine.produced_craft_s / machine.usage
+        elseif machine.craft_per_s == 0 then
+            return 0
+        end
+        return nil
+    else
+        if machine.produced_craft_s and machine.produced_craft_s > 0 and machine.craft_per_s then
+            return machine.craft_per_s / machine.produced_craft_s
+        end
+        return nil
+    end
+end
+
+---@param factory Factory
 ---@param product string
 ---@return Machine[]
 function Production.select_machines(factory, product)

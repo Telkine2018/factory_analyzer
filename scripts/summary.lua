@@ -996,6 +996,37 @@ function Summary.update(frame, factory)
     end
 
     local solver = factory.solver
+    local max_usage_map
+    if not (factory.onlytheoric) or solver then
+        max_usage_map = {}
+        if factory.machines then
+            for _, machine in pairs(factory.machines) do
+                if machine.entity and machine.entity.valid then
+                    local proto = prototypes.entity[machine.name]
+                    if proto and proto.items_to_place_this and #proto.items_to_place_this > 0 then
+                        local m_usage = Production.get_machine_usage(factory, machine)
+                        if m_usage then
+                            if machine.products then
+                                for pname, _ in pairs(machine.products) do
+                                    if not max_usage_map[pname] or m_usage > max_usage_map[pname] then
+                                        max_usage_map[pname] = m_usage
+                                    end
+                                end
+                            end
+                            if machine.ingredients then
+                                for iname, _ in pairs(machine.ingredients) do
+                                    if not max_usage_map[iname] or m_usage > max_usage_map[iname] then
+                                        max_usage_map[iname] = m_usage
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     local function set_label_rate(field_name, real, theorical, unit_suffix)
         local element = summary_table[field_name]
         if not element then return end
@@ -1048,14 +1079,7 @@ function Summary.update(frame, factory)
             ---@type LuaGuiElement
             local label = summary_table[name .. "/usage"]
             if label then
-                local usage
-                if factory.onlytheoric then
-                    if factory.usage_map then
-                        usage = factory.usage_map[name]
-                    end
-                elseif t_produce > 0 then
-                    usage = r_produce / t_produce
-                end
+                local usage = max_usage_map and max_usage_map[name]
                 if usage then
                     label.caption = string.format("%.1f", usage * 100) .. " %"
                     if usage >= 0.98 then

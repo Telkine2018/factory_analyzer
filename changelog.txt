@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.1.2
+Date: 28. 12. 2026.
+  Changes:
+    - Compute product line usage in the Summary table as the maximum usage of the machines producing or consuming that product
+---------------------------------------------------------------------------------------------------
 Version: 2.1.1
 Date: 24. 12. 2026.
   Features:

@@ -588,14 +588,7 @@ function ProductPanel.update(inner_frame, factory)
             local field_name = "m" .. machine.id .. "/usage"
             local usage_label = product_table[field_name]
             if usage_label then
-                local usage
-                if onlytheoric then
-                    usage = machine.usage
-                elseif solver then
-                    usage = machine.craft_per_s / machine.produced_craft_s / machine.usage
-                else
-                    usage = machine.craft_per_s / machine.produced_craft_s
-                end
+                local usage = Production.get_machine_usage(factory, machine) or 0
                 usage_label.caption = string.format("%.1f", usage * 100) .. " %"
             end
         end
