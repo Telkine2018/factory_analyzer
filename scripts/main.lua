@@ -201,6 +201,17 @@ function Analyzer.create_frame(player, factory)
     bgraph.style.size = 28
     tools.set_name_handler(bgraph, prefix .. ".bgraph");
 
+    local cycle_btn = command_flow2.add {
+        type = "sprite-button",
+        name = prefix .. ".cycle_overlay_product",
+        sprite = "utility/refresh",
+        style = "tool_button",
+        tooltip = { prefix .. ".cycle_overlay_product_tooltip" }
+    }
+    cycle_btn.style.size = 28
+    cycle_btn.style.padding = 2
+    cycle_btn.style.left_margin = 4
+
     -- ]]
 
     -- #endregion
@@ -470,8 +481,9 @@ end
 
 function Analyzer.show_selected_machine(player, entity)
     local vars = tools.get_vars(player)
-    local w = entity.prototype.tile_width
-    local h = entity.prototype.tile_height
+    local proto = tools.get_effective_entity_info(entity)
+    local w = proto.tile_width
+    local h = proto.tile_height
 
     vars.selected_id = entity.unit_number
     vars.selected_machine = rendering.draw_rectangle {
@@ -807,7 +819,8 @@ local function on_build(e)
         return
     end
 
-    if not supported_types[entity.type] then
+    local _, _, etype = tools.get_effective_entity_info(entity)
+    if not tools.supported_types[etype] then
         return
     end
 
@@ -842,6 +855,24 @@ tools.on_event(defines.events.on_built_entity, on_build)
 tools.on_event(defines.events.on_robot_built_entity, on_build)
 tools.on_event(defines.events.script_raised_built, on_build)
 tools.on_event(defines.events.script_raised_revive, on_build)
+
+---@param evt EventData.on_marked_for_upgrade|EventData.on_cancelled_upgrade
+local function on_upgrade_changed(evt)
+    local entity = evt.entity
+    if not (entity and entity.valid) then return end
+    for _, player in pairs(game.players) do
+        if entity.force_index == player.force_index then
+            local vars = tools.get_vars(player)
+            local factory = vars.factory
+            if factory then
+                factory.structure_change = true
+            end
+        end
+    end
+end
+
+tools.on_event(defines.events.on_marked_for_upgrade, on_upgrade_changed)
+tools.on_event(defines.events.on_cancelled_upgrade, on_upgrade_changed)
 
 
 ---@param evt EventData.on_pre_player_mined_item|EventData.on_entity_died|EventData.script_raised_destroy

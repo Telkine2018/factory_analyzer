@@ -1239,4 +1239,376 @@ tools.entity_capabilities = {
     ["thruster"] = { fluids_count = true },
 }
 
+---@type table<string, boolean>
+tools.supported_types = {
+    ["assembling-machine"] = true,
+    ["furnace"] = true,
+    ["mining-drill"] = true,
+    ["lab"] = true,
+    ["rocket-silo"] = true,
+    ["offshore-pump"] = true,
+    ["agricultural-tower"] = true,
+    ["boiler"] = true,
+    ["generator"] = true,
+    ["reactor"] = true,
+    ["fusion-reactor"] = true,
+    ["fusion-generator"] = true,
+    ["solar-panel"] = true,
+    ["ammo-turret"] = true,
+    ["electric-turret"] = true,
+    ["fluid-turret"] = true,
+    ["artillery-turret"] = true,
+    ["turret"] = true,
+    ["thruster"] = true,
+}
+
+---@param entity LuaEntity
+---@return LuaEntityPrototype proto
+---@return LuaQualityPrototype quality
+---@return string etype
+---@return string ename
+---@return boolean is_ghost
+---@return boolean is_upgraded
+function tools.get_effective_entity_info(entity)
+    local is_ghost = entity.type == "entity-ghost"
+    local upgrade_proto, upgrade_quality
+    if not is_ghost and entity.to_be_upgraded() then
+        upgrade_proto, upgrade_quality = entity.get_upgrade_target()
+    end
+    local proto = upgrade_proto or (is_ghost and entity.ghost_prototype) or entity.prototype
+    local quality = upgrade_quality or entity.quality
+    return proto, quality, proto.type, proto.name, is_ghost, upgrade_proto ~= nil
+end
+
+---@param quality (LuaQualityPrototype|string)?
+---@return string
+local function get_quality_name(quality)
+    if type(quality) == "string" then
+        return quality
+    elseif quality and quality.name then
+        return quality.name
+    end
+    return "normal"
+end
+
+---@param entity LuaEntity?
+---@param caps EntityCapabilities?
+---@return { name: string, quality: string, count: integer, key: string }[]
+---@return string
+function tools.get_effective_modules(entity, caps)
+    if not (entity and entity.valid) then
+        return {}, ""
+    end
+
+    local is_ghost = entity.type == "entity-ghost"
+    local map = {}
+    local list = {}
+
+    local function add_entry(name, quality_name, count)
+        if not name or count <= 0 then return end
+        local key = name .. "/" .. quality_name
+        local entry = map[key]
+        if not entry then
+            entry = { name = name, quality = quality_name, count = 0, key = key }
+            map[key] = entry
+            table.insert(list, entry)
+        end
+        entry.count = entry.count + count
+    end
+
+    if is_ghost then
+        local insert_plan = entity.insert_plan
+        if insert_plan then
+            for _, plan in ipairs(insert_plan) do
+                local item_name = plan.id and plan.id.name
+                local item_proto = item_name and prototypes.item[item_name]
+                if item_proto and item_proto.type == "module" then
+                    local qname = get_quality_name(plan.id.quality)
+                    local inv_items = plan.items and plan.items.in_inventory
+                    if inv_items and #inv_items > 0 then
+                        local count = 0
+                        for _, entry in ipairs(inv_items) do
+                            count = count + (entry.count or 1)
+                        end
+                        add_entry(item_name, qname, count)
+                    end
+                end
+            end
+        end
+    else
+        local mod_inv = (caps and caps.modules) and entity.get_module_inventory() or nil
+        local proxy = entity.item_request_proxy
+        if not proxy then
+            if mod_inv and mod_inv.valid then
+                for i = 1, #mod_inv do
+                    local stack = mod_inv[i]
+                    if stack.valid_for_read then
+                        add_entry(stack.name, get_quality_name(stack.quality), stack.count)
+                    end
+                end
+            end
+        else
+            local slots = {}
+            local mod_inv_index = mod_inv and mod_inv.valid and mod_inv.index or nil
+            if mod_inv and mod_inv.valid then
+                for i = 1, #mod_inv do
+                    local stack = mod_inv[i]
+                    if stack.valid_for_read then
+                        slots[i] = {
+                            name = stack.name,
+                            quality = get_quality_name(stack.quality),
+                            count = stack.count
+                        }
+                    end
+                end
+            end
+
+            local removal_plan = proxy.removal_plan
+            if removal_plan then
+                for _, plan in ipairs(removal_plan) do
+                    local inv_items = plan.items and plan.items.in_inventory
+                    if inv_items then
+                        for _, entry in ipairs(inv_items) do
+                            if not mod_inv_index or entry.inventory == mod_inv_index then
+                                local slot = (entry.stack or 0) + 1
+                                local cur = slots[slot]
+                                if cur then
+                                    cur.count = cur.count - (entry.count or 1)
+                                    if cur.count <= 0 then
+                                        slots[slot] = nil
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            local insert_plan = proxy.insert_plan
+            if insert_plan then
+                for _, plan in ipairs(insert_plan) do
+                    local item_name = plan.id and plan.id.name
+                    local item_proto = item_name and prototypes.item[item_name]
+                    if item_proto and item_proto.type == "module" then
+                        local qname = get_quality_name(plan.id.quality)
+                        local inv_items = plan.items and plan.items.in_inventory
+                        if inv_items then
+                            for _, entry in ipairs(inv_items) do
+                                if not mod_inv_index or entry.inventory == mod_inv_index then
+                                    local slot = (entry.stack or 0) + 1
+                                    slots[slot] = {
+                                        name = item_name,
+                                        quality = qname,
+                                        count = entry.count or 1
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            for _, slot_entry in pairs(slots) do
+                add_entry(slot_entry.name, slot_entry.quality, slot_entry.count)
+            end
+        end
+    end
+
+    table.sort(list, function(a, b) return a.key < b.key end)
+    local parts = {}
+    for _, entry in ipairs(list) do
+        table.insert(parts, entry.key .. ":" .. entry.count)
+    end
+    return list, table.concat(parts, ",")
+end
+
+local max_beacon_supply_reach
+
+---@return number
+local function get_max_beacon_supply_reach()
+    if max_beacon_supply_reach then
+        return max_beacon_supply_reach
+    end
+    local max_reach = 3
+    local beacon_protos = prototypes.get_entity_filtered({ { filter = "type", type = "beacon" } })
+    for _, bp in pairs(beacon_protos) do
+        local half_size = math.max(bp.tile_width or 0, bp.tile_height or 0) / 2
+        for _, q in pairs(prototypes.quality) do
+            local dist = bp.get_supply_area_distance(q) or 0
+            local reach = dist + half_size
+            if reach > max_reach then
+                max_reach = reach
+            end
+        end
+    end
+    max_beacon_supply_reach = max_reach + 1
+    return max_beacon_supply_reach
+end
+
+---@param entity LuaEntity
+---@return { entity: LuaEntity, proto: LuaEntityPrototype, quality: LuaQualityPrototype, is_ghost: boolean, is_upgraded: boolean }[]
+function tools.get_effective_beacons(entity)
+    if not (entity and entity.valid) then
+        return {}
+    end
+    local ebox = entity.bounding_box
+    local reach = get_max_beacon_supply_reach()
+    local search_area = {
+        left_top = { x = ebox.left_top.x - reach, y = ebox.left_top.y - reach },
+        right_bottom = { x = ebox.right_bottom.x + reach, y = ebox.right_bottom.y + reach }
+    }
+
+    local surface = entity.surface
+    local force = entity.force
+    local real_beacons = surface.find_entities_filtered {
+        type = "beacon",
+        force = force,
+        area = search_area
+    }
+    local ghost_beacons = surface.find_entities_filtered {
+        ghost_type = "beacon",
+        force = force,
+        area = search_area
+    }
+
+    local result = {}
+    local function check_candidates(candidates)
+        for _, b in ipairs(candidates) do
+            if b.valid then
+                local bproto, bquality, _, _, is_ghost, is_upgraded = tools.get_effective_entity_info(b)
+                local dist = bproto.get_supply_area_distance(bquality) or 0
+                local bbox = b.bounding_box
+                if bbox.left_top.x - dist < ebox.right_bottom.x and
+                    bbox.right_bottom.x + dist > ebox.left_top.x and
+                    bbox.left_top.y - dist < ebox.right_bottom.y and
+                    bbox.right_bottom.y + dist > ebox.left_top.y then
+                    table.insert(result, {
+                        entity = b,
+                        proto = bproto,
+                        quality = bquality,
+                        is_ghost = is_ghost,
+                        is_upgraded = is_upgraded
+                    })
+                end
+            end
+        end
+    end
+
+    check_candidates(real_beacons)
+    check_candidates(ghost_beacons)
+    return result
+end
+
+---@param entity LuaEntity
+---@return { speed: number, productivity: number, consumption: number, pollution: number, quality: number }
+function tools.get_effective_effects(entity)
+    local zero = { speed = 0, productivity = 0, consumption = 0, pollution = 0, quality = 0 }
+    if not (entity and entity.valid) then
+        return zero
+    end
+
+    local proto, quality, etype, _, is_ghost, is_upgraded = tools.get_effective_entity_info(entity)
+    local caps = tools.entity_capabilities[etype]
+    if not caps or not (caps.productivity_bonus or caps.speed_bonus or caps.consumption_bonus or caps.effects) then
+        return zero
+    end
+
+    local beacons = caps.beacons and tools.get_effective_beacons(entity) or {}
+    local any_beacon_modified = false
+    for _, binfo in ipairs(beacons) do
+        if binfo.is_ghost or binfo.is_upgraded or binfo.entity.item_request_proxy then
+            any_beacon_modified = true
+            break
+        end
+    end
+
+    if not is_ghost and not is_upgraded and not entity.item_request_proxy and not any_beacon_modified then
+        return {
+            speed = caps.speed_bonus and entity.speed_bonus or 0,
+            productivity = caps.productivity_bonus and entity.productivity_bonus or 0,
+            consumption = caps.consumption_bonus and entity.consumption_bonus or 0,
+            pollution = (caps.effects and entity.pollution_bonus) or 0,
+            quality = (caps.effects and entity.effects and entity.effects.quality) or 0
+        }
+    end
+
+    local er = proto.effect_receiver
+    local base_effect = er and er.base_effect or nil
+    local eff = {
+        speed = (base_effect and base_effect.speed) or 0,
+        productivity = (base_effect and base_effect.productivity) or 0,
+        consumption = (base_effect and base_effect.consumption) or 0,
+        pollution = (base_effect and base_effect.pollution) or 0,
+        quality = (base_effect and base_effect.quality) or 0
+    }
+
+    local function add_module_effects(mods, mult)
+        for _, mod in ipairs(mods) do
+            local ip = prototypes.item[mod.name]
+            local me = ip and ip.get_module_effects(mod.quality)
+            if me then
+                local factor = mod.count * mult
+                eff.speed = eff.speed + (me.speed or 0) * factor
+                eff.productivity = eff.productivity + (me.productivity or 0) * factor
+                eff.consumption = eff.consumption + (me.consumption or 0) * factor
+                eff.pollution = eff.pollution + (me.pollution or 0) * factor
+                eff.quality = eff.quality + (me.quality or 0) * factor
+            end
+        end
+    end
+
+    if caps.modules and (not er or er.uses_module_effects ~= false) then
+        local machine_mods = tools.get_effective_modules(entity, caps)
+        add_module_effects(machine_mods, 1)
+    end
+
+    if caps.beacons and (not er or er.uses_beacon_effects ~= false) then
+        local beacon_caps = tools.entity_capabilities["beacon"]
+        local total_beacons = 0
+        local same_type_counts = {}
+        local active_beacons = {}
+
+        for _, binfo in ipairs(beacons) do
+            local bmods = tools.get_effective_modules(binfo.entity, beacon_caps)
+            if #bmods > 0 then
+                total_beacons = total_beacons + 1
+                local bname = binfo.proto.name
+                same_type_counts[bname] = (same_type_counts[bname] or 0) + 1
+                binfo.mods = bmods
+                table.insert(active_beacons, binfo)
+            end
+        end
+
+        for _, binfo in ipairs(active_beacons) do
+            local bproto = binfo.proto
+            local count = (bproto.beacon_counter == "same_type") and same_type_counts[bproto.name] or total_beacons
+            local profile = bproto.profile
+            local profile_mult = (profile and #profile > 0) and profile[math.min(count, #profile)] or 1
+            local qlevel = binfo.quality and binfo.quality.level or 0
+            local dist_eff = (bproto.distribution_effectivity or 0) +
+                qlevel * (bproto.distribution_effectivity_bonus_per_quality_level or 0)
+            local mult = dist_eff * profile_mult
+            if mult > 0 then
+                add_module_effects(binfo.mods, mult)
+            end
+        end
+    end
+
+    if entity.force then
+        if etype == "mining-drill" then
+            eff.productivity = eff.productivity + (entity.force.mining_drill_productivity_bonus or 0)
+        elseif etype == "lab" then
+            eff.speed = eff.speed + (entity.force.laboratory_speed_modifier or 0)
+            eff.productivity = eff.productivity + (entity.force.laboratory_productivity_bonus or 0)
+        end
+    end
+
+    eff.speed = math.max(-0.8, eff.speed)
+    eff.consumption = math.max(-0.8, eff.consumption)
+    eff.productivity = math.max(0, eff.productivity)
+    eff.quality = math.max(0, eff.quality)
+
+    return eff
+end
+
 return tools

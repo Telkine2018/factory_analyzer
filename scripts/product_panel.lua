@@ -34,13 +34,15 @@ local entity_capabilities = tools.entity_capabilities
 ---@return LocalisedString?
 local function build_machine_tooltip(entity)
     if not (entity and entity.valid) then return nil end
-    local caps = entity_capabilities[entity.type]
+    local _, _, etype = tools.get_effective_entity_info(entity)
+    local caps = entity_capabilities[etype]
     if not caps or not (caps.productivity_bonus or caps.speed_bonus or caps.effects) then return nil end
 
-    local prod = caps.productivity_bonus and entity.productivity_bonus or 0
-    local speed = caps.speed_bonus and entity.speed_bonus or 0
-    local cons = caps.consumption_bonus and entity.consumption_bonus or 0
-    local qual = (caps.effects and entity.effects and entity.effects.quality or 0) / 10
+    local eff = tools.get_effective_effects(entity)
+    local prod = caps.productivity_bonus and eff.productivity or 0
+    local speed = caps.speed_bonus and eff.speed or 0
+    local cons = caps.consumption_bonus and eff.consumption or 0
+    local qual = (caps.effects and eff.quality or 0) / 10
     return {
         prefix .. ".machine_bonus_tooltip",
         format_bonus(prod),
@@ -110,7 +112,15 @@ end
 local function update_modules_and_beacons(flow, machine)
     if not flow then return end
     local entity = machine.entity
-    local caps = (entity and entity.valid) and entity_capabilities[entity.type] or nil
+    if not (entity and entity.valid) then
+        if flow.tags.signature ~= "" then
+            flow.clear()
+            flow.tags = { signature = "" }
+        end
+        return
+    end
+    local _, _, etype = tools.get_effective_entity_info(entity)
+    local caps = entity_capabilities[etype]
     if not caps or not (caps.modules or caps.beacons) then
         if flow.tags.signature ~= "" then
             flow.clear()
@@ -119,20 +129,19 @@ local function update_modules_and_beacons(flow, machine)
         return
     end
 
-    local mod_inv = caps.modules and entity.get_module_inventory() or nil
-    local machine_modules, machine_sig = collect_inventory_modules(mod_inv)
+    local machine_modules, machine_sig = tools.get_effective_modules(entity, caps)
 
-    local beacons = caps.beacons and entity.get_beacons() or nil
+    local beacons = caps.beacons and tools.get_effective_beacons(entity) or nil
     local configs_map = {}
     local configs_list = {}
     if beacons then
-        for _, beacon in ipairs(beacons) do
+        local beacon_caps = entity_capabilities["beacon"]
+        for _, binfo in ipairs(beacons) do
+            local beacon = binfo.entity
             if beacon.valid then
-                local bname = beacon.name
-                local bquality = beacon.quality and beacon.quality.name or "normal"
-                local bcaps = entity_capabilities[beacon.type]
-                local binv = (bcaps and bcaps.modules) and beacon.get_module_inventory() or nil
-                local bmods, bmods_sig = collect_inventory_modules(binv)
+                local bname = binfo.proto.name
+                local bquality = binfo.quality and binfo.quality.name or "normal"
+                local bmods, bmods_sig = tools.get_effective_modules(beacon, beacon_caps)
                 if #bmods > 0 then
                     local config_key = bname .. "/" .. bquality .. "|" .. bmods_sig
                     local config = configs_map[config_key]
@@ -543,7 +552,7 @@ function ProductPanel.update(inner_frame, factory)
         theorical_produced = theorical_produced + theorical
         real_produced = real_produced + real
 
-        local status = machine.entity.status
+        local status = (machine.entity.type == "entity-ghost") and defines.entity_status.ghost or machine.entity.status
         local element = product_table["m" .. machine.id .. "/status"]
         if element then
             local color = status_colors[status]

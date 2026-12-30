@@ -129,8 +129,12 @@ end
 ---@return LuaFluidPrototype?
 ---@return number?
 local function get_fluid_temp_and_proto(fluid_source, entity, fluid_proto)
+    if entity.type == "entity-ghost" then
+        return fluid_proto, nil
+    end
     local fluid_temp
-    local caps = tools.entity_capabilities[entity.type]
+    local _, _, etype = tools.get_effective_entity_info(entity)
+    local caps = tools.entity_capabilities[etype]
     local fluidbox = (caps and caps.fluidbox) and tools.get_fluidbox(entity) or nil
     if fluidbox and #fluidbox > 0 then
         for i = 1, #fluidbox do
@@ -181,17 +185,18 @@ local function get_fluid_energy_quantities(factory, key)
     for _, machine in pairs(factory.machines) do
         local entity = machine.entity
         if entity and entity.valid and machine.recipe_name then
-            local proto = entity.prototype
+            local proto, quality = tools.get_effective_entity_info(entity)
             if proto.fluid_energy_source_prototype and Production.get_energy_key(proto, entity) == key then
                 local fluid_source = proto.fluid_energy_source_prototype
-                local energy_usage = proto.get_max_energy_usage(entity.quality)
-                local consumption = math.max(-0.8, entity.consumption_bonus)
+                local energy_usage = proto.get_max_energy_usage(quality)
+                local eff = tools.get_effective_effects(entity)
+                local consumption = math.max(-0.8, eff.consumption)
                 local max_energy = energy_usage * (1 + consumption) * 60
 
                 if max_energy > 0 then
                     local theorical_usage = machine.usage or 1
                     local real_usage = 0
-                    if machine.produced_craft_s and machine.produced_craft_s > 0 and machine.craft_per_s then
+                    if entity.type ~= "entity-ghost" and machine.produced_craft_s and machine.produced_craft_s > 0 and machine.craft_per_s then
                         real_usage = math.max(0, math.min(1, machine.craft_per_s / machine.produced_craft_s))
                     end
                     local theorical_energy = max_energy * theorical_usage
@@ -1109,6 +1114,23 @@ function Summary.update(frame, factory)
         update_pollution_table(summary_table.parent, factory)
     end
 end
+
+tools.on_gui_click(prefix .. ".cycle_overlay_product",
+    ---@param e EventData.on_gui_click
+    function(e)
+        if not (e.element and e.element.valid) then return end
+        local player = game.players[e.player_index]
+        local vars = tools.get_vars(player)
+        local factory = vars.factory
+        if not factory then return end
+
+        if e.control then
+            Entities.reset_overlay_product(factory)
+        else
+            Entities.cycle_overlay_product(factory)
+        end
+    end
+)
 
 tools.on_gui_click(prefix .. ".synthetic_view",
     ---@param e EventData.on_gui_click

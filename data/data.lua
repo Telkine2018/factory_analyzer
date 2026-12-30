@@ -16,6 +16,7 @@ local selection_tool = {
         cursor_box_type = "entity",
         mode = {"same-force", "any-entity" },
         entity_type_filters = {
+            "entity-ghost",
             "assembling-machine", "furnace", "mining-drill", "lab",
             "rocket-silo", "offshore-pump", "agricultural-tower",
             "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator",
@@ -30,6 +31,7 @@ local selection_tool = {
         cursor_box_type = "entity",
         mode = {"same-force", "any-entity" },
         entity_type_filters = {
+            "entity-ghost",
             "assembling-machine", "furnace", "mining-drill", "lab",
             "rocket-silo", "offshore-pump", "agricultural-tower",
             "boiler", "generator", "reactor", "fusion-reactor", "fusion-generator",

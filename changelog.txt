@@ -1,4 +1,21 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.1.3
+Date: 29. 12. 2026.
+  Features:
+    - Include entity ghosts in selection and theoretical production, energy, pollution, and UI displays as if already built
+    - Include pending module insertion/removal requests (item-request-proxy and ghost insert plans) and ghost/upgraded beacons in effect calculations and Product panel
+    - Support machines and beacons marked for upgrade (target prototype and quality) in theoretical rate, energy, pollution, and effect calculations
+    - Detect pumped fluid for offshore-pump ghosts from adjacent/underlying tile fluid prototypes
+    - Add a button in the top panel to cycle world entity overlays through outputs, inputs, and energy consumption (in fuel rate or power), with Ctrl+click to reset to default
+    - Include required mining fluid (e.g. sulfuric acid for uranium ore) as an input on mining drills
+  Changes:
+    - Fall back to previous_research for labs when no research is currently active
+    - Skip fluid products on agricultural towers whose prototype has no output fluidbox
+    - Display only the main product (or first output) with its icon and a dark, yellow-bordered backdrop on world entity overlays
+    - Rename "Item/time" checkbox label to "Item/usage"
+  Bugfixes:
+    - Fix solver failing with "Failed to solve equations" when the selection is empty or has no coupled constraints
+---------------------------------------------------------------------------------------------------
 Version: 2.1.2
 Date: 28. 12. 2026.
   Changes:

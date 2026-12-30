@@ -10,7 +10,7 @@ local use_temperature = false
 ---@param entity LuaEntity?
 ---@return string?
 local function get_burner_fuel_name(entity)
-    if not (entity and entity.valid) then return nil end
+    if not (entity and entity.valid) or entity.type == "entity-ghost" then return nil end
     local burner = entity.burner
     if not burner then return nil end
     local currently_burning = burner.currently_burning
@@ -83,19 +83,20 @@ local turret_types = {
 ---@return number active_energy
 ---@return number drain_energy
 local function get_machine_energy(entity, machine)
-    local proto = entity.prototype
-    if entity.type == "boiler" and proto.heat_energy_source_prototype then
+    local proto, quality, etype = tools.get_effective_entity_info(entity)
+    if etype == "boiler" and proto.heat_energy_source_prototype then
         return nil, 0, 0
     end
     local energy_key = get_energy_key(proto, entity)
     if not energy_key then return nil, 0, 0 end
     local active_energy
-    if turret_types[entity.type] then
+    if turret_types[etype] then
         active_energy = (machine and machine.turret_active_energy) or 0
     else
-        local energy_usage = proto.get_max_energy_usage(entity.quality)
-        local caps = tools.entity_capabilities[entity.type]
-        local cons = (caps and caps.consumption_bonus) and entity.consumption_bonus or 0
+        local energy_usage = proto.get_max_energy_usage(quality)
+        local caps = tools.entity_capabilities[etype]
+        local eff = (caps and caps.consumption_bonus) and tools.get_effective_effects(entity) or nil
+        local cons = eff and eff.consumption or 0
         local consumption = math.max(-0.8, cons or 0)
         active_energy = energy_usage * (1 + consumption) * 60
     end
@@ -105,6 +106,8 @@ local function get_machine_energy(entity, machine)
     end
     return energy_key, active_energy, drain_energy
 end
+
+Production.get_machine_energy = get_machine_energy
 
 ---@param factory Factory
 local function compute_energy_map(factory)
@@ -125,13 +128,15 @@ end
 ---@param entity LuaEntity
 ---@return string?
 local function get_fluid_fuel_name(entity)
-    local fluid_source = entity.prototype.fluid_energy_source_prototype
+    local proto, _, etype, _, is_ghost = tools.get_effective_entity_info(entity)
+    local fluid_source = proto.fluid_energy_source_prototype
     if not fluid_source then return nil end
     local filter = fluid_source.fluid_box and fluid_source.fluid_box.filter
     if filter then
         return filter.name
     end
-    local caps = tools.entity_capabilities[entity.type]
+    if is_ghost then return nil end
+    local caps = tools.entity_capabilities[etype]
     local fluidbox = (caps and caps.fluidbox) and tools.get_fluidbox(entity) or nil
     if fluidbox and #fluidbox > 0 then
         for i = 1, #fluidbox do
@@ -171,8 +176,8 @@ local function get_machine_pollution(entity, machine)
     if not pollutant_type then return nil, 0, 0 end
     local pollutant_name = pollutant_type.name
 
-    local proto = entity.prototype
-    if entity.type == "boiler" and proto.heat_energy_source_prototype then
+    local proto, _, etype = tools.get_effective_entity_info(entity)
+    if etype == "boiler" and proto.heat_energy_source_prototype then
         return nil, 0, 0
     end
 
@@ -193,13 +198,14 @@ local function get_machine_pollution(entity, machine)
         if base_per_joule and base_per_joule ~= 0 then
             local _, active_energy = get_machine_energy(entity, machine)
             if active_energy > 0 then
-                local caps = tools.entity_capabilities[entity.type]
-                local pol = (caps and caps.effects) and entity.pollution_bonus or 0
+                local caps = tools.entity_capabilities[etype]
+                local eff = (caps and caps.effects) and tools.get_effective_effects(entity) or nil
+                local pol = eff and eff.pollution or 0
                 local pollution_mult = 1 + math.max(-0.8, pol or 0)
 
                 local recipe_mult = 1
                 if machine and machine.recipe_name and
-                    (entity.type == "assembling-machine" or entity.type == "furnace" or entity.type == "rocket-silo") then
+                    (etype == "assembling-machine" or etype == "furnace" or etype == "rocket-silo") then
                     local recipe_proto = prototypes.recipe[machine.recipe_name]
                     if recipe_proto and recipe_proto.emissions_multiplier then
                         recipe_mult = recipe_proto.emissions_multiplier
@@ -254,10 +260,12 @@ end
 ---@param entity LuaEntity
 ---@return Machine
 function Production.add_machine(factory, entity)
+    local _, quality, etype, ename = tools.get_effective_entity_info(entity)
     local machine = {
         entity = entity,
-        type = entity.type,
-        name = entity.name,
+        type = etype,
+        name = ename,
+        quality_name = quality and quality.name or "normal",
         id = entity.unit_number,
         products = {},
         productivity = 1,
@@ -372,23 +380,26 @@ end
 ---@return string? fluid_name
 ---@return number? temperature
 local function get_fluid_from_box(entity, fb_index, fb_proto)
-    local caps = tools.entity_capabilities[entity.type]
-    local fluidbox = (caps and caps.fluidbox) and tools.get_fluidbox(entity) or nil
-    if fluidbox and fb_index <= #fluidbox then
-        local fluid = fluidbox[fb_index]
-        if fluid then
-            return fluid.name, fluid.temperature
-        end
-        local filter = fluidbox.get_filter(fb_index)
-        if filter and filter.name then
-            return filter.name, nil
-        end
-    elseif caps and (caps.fluids_count or caps.fluidbox) then
-        local ok, count = pcall(function() return entity.fluids_count end)
-        if ok and count and fb_index <= count then
-            local fluid = entity.get_fluid(fb_index)
+    if entity.type ~= "entity-ghost" then
+        local _, _, etype = tools.get_effective_entity_info(entity)
+        local caps = tools.entity_capabilities[etype]
+        local fluidbox = (caps and caps.fluidbox) and tools.get_fluidbox(entity) or nil
+        if fluidbox and fb_index <= #fluidbox then
+            local fluid = fluidbox[fb_index]
             if fluid then
                 return fluid.name, fluid.temperature
+            end
+            local filter = fluidbox.get_filter(fb_index)
+            if filter and filter.name then
+                return filter.name, nil
+            end
+        elseif caps and (caps.fluids_count or caps.fluidbox) then
+            local ok, count = pcall(function() return entity.fluids_count end)
+            if ok and count and fb_index <= count then
+                local fluid = entity.get_fluid(fb_index)
+                if fluid then
+                    return fluid.name, fluid.temperature
+                end
             end
         end
     end
@@ -401,7 +412,9 @@ end
 ---@param entity LuaEntity
 ---@return string?
 local function get_burner_fuel_name(entity)
-    if not entity.prototype.burner_prototype then return nil end
+    if entity.type == "entity-ghost" then return nil end
+    local proto = tools.get_effective_entity_info(entity)
+    if not proto.burner_prototype then return nil end
     local burner = entity.burner
     if not burner then return nil end
     if burner.currently_burning and burner.currently_burning.name then
@@ -558,7 +571,7 @@ end
 ---@return number active_energy
 ---@return number total_dps
 local function get_turret_io(entity)
-    local proto = entity.prototype
+    local proto, _, etype, _, is_ghost = tools.get_effective_entity_info(entity)
     local attack_params = proto.attack_parameters
     if not attack_params and proto.indexed_guns and #proto.indexed_guns > 0 then
         attack_params = proto.indexed_guns[1].attack_parameters
@@ -574,17 +587,19 @@ local function get_turret_io(entity)
     local fluid_damage_mod = 1
     local recipe_name
 
-    if entity.type == "ammo-turret" or entity.type == "artillery-turret" then
-        local inv_id = (entity.type == "artillery-turret")
-            and defines.inventory.artillery_turret_ammo
-            or defines.inventory.turret_ammo
-        local inv = entity.get_inventory(inv_id)
-        if inv and inv.valid then
-            for idx = 1, #inv do
-                local stack = inv[idx]
-                if stack.valid_for_read then
-                    ammo_item = prototypes.item[stack.name]
-                    break
+    if etype == "ammo-turret" or etype == "artillery-turret" then
+        if not is_ghost then
+            local inv_id = (etype == "artillery-turret")
+                and defines.inventory.artillery_turret_ammo
+                or defines.inventory.turret_ammo
+            local inv = entity.get_inventory(inv_id)
+            if inv and inv.valid then
+                for idx = 1, #inv do
+                    local stack = inv[idx]
+                    if stack.valid_for_read then
+                        ammo_item = prototypes.item[stack.name]
+                        break
+                    end
                 end
             end
         end
@@ -594,7 +609,7 @@ local function get_turret_io(entity)
         ammo_type = ammo_item.get_ammo_type("turret") or ammo_item.get_ammo_type()
         magazine_size = (ammo_item.magazine_size and ammo_item.magazine_size > 0) and ammo_item.magazine_size or 1
         recipe_name = "item/" .. ammo_item.name
-    elseif entity.type == "fluid-turret" then
+    elseif etype == "fluid-turret" then
         ammo_type = attack_params.ammo_type
         local fb_protos = proto.fluidbox_prototypes
         fluid_name = get_fluid_from_box(entity, 1, fb_protos and fb_protos[1])
@@ -684,9 +699,9 @@ end
 ---@param is_average boolean
 ---@return number power_s
 local function get_solar_panel_power_s(entity, is_average)
-    local prototype = entity.prototype
+    local prototype, quality = tools.get_effective_entity_info(entity)
     local surface = entity.surface
-    local max_energy_s = (prototype.get_max_energy_production(entity.quality) or 0) * 60
+    local max_energy_s = (prototype.get_max_energy_production(quality) or 0) * 60
     local solar_prop = prototype.solar_panel_solar_coefficient_property
     local solar_prop_name = (type(solar_prop) == "string" and solar_prop) or (solar_prop and solar_prop.name)
     local is_default_prop = (not solar_prop_name or solar_prop_name == "solar-power")
@@ -747,54 +762,100 @@ end
 ---@param entity LuaEntity
 ---@return number
 local function get_reactor_neighbour_bonus(entity)
-    local live_bonus = entity.neighbour_bonus or 0
+    local proto, _, etype, ename, is_ghost = tools.get_effective_entity_info(entity)
+    local live_bonus = (not is_ghost) and entity.neighbour_bonus or 0
     if live_bonus > 0 then
         return live_bonus
     end
-    local proto_bonus = entity.prototype.neighbour_bonus or 0
+    local proto_bonus = proto.neighbour_bonus or 0
     if proto_bonus <= 0 then
         return 0
     end
     local pos = entity.position
-    local w = entity.prototype.tile_width
-    local h = entity.prototype.tile_height
+    local w = proto.tile_width
+    local h = proto.tile_height
     local box = {
         left_top = { x = pos.x - w / 2, y = pos.y - h / 2 },
         right_bottom = { x = pos.x + w / 2, y = pos.y + h / 2 }
     }
-    local neighbours = entity.surface.find_entities_filtered {
-        type = entity.type,
-        name = entity.name,
-        area = {
-            left_top = { x = box.left_top.x - 0.5, y = box.left_top.y - 0.5 },
-            right_bottom = { x = box.right_bottom.x + 0.5, y = box.right_bottom.y + 0.5 }
-        }
+    local search_area = {
+        left_top = { x = box.left_top.x - 0.5, y = box.left_top.y - 0.5 },
+        right_bottom = { x = box.right_bottom.x + 0.5, y = box.right_bottom.y + 0.5 }
     }
+    local neighbours = entity.surface.find_entities_filtered {
+        type = etype,
+        area = search_area
+    }
+    local ghost_neighbours = entity.surface.find_entities_filtered {
+        ghost_type = etype,
+        area = search_area
+    }
+    local all_neighbours = {}
+    for _, n in ipairs(neighbours) do table.insert(all_neighbours, n) end
+    for _, n in ipairs(ghost_neighbours) do table.insert(all_neighbours, n) end
     local count = 0
     local eps = 0.1
-    for _, other in ipairs(neighbours) do
+    for _, other in ipairs(all_neighbours) do
         if other.unit_number ~= entity.unit_number then
-            local opos = other.position
-            local ow = other.prototype.tile_width
-            local oh = other.prototype.tile_height
-            local obox = {
-                left_top = { x = opos.x - ow / 2, y = opos.y - oh / 2 },
-                right_bottom = { x = opos.x + ow / 2, y = opos.y + oh / 2 }
-            }
-            local touch_x = math.abs(box.right_bottom.x - obox.left_top.x) < eps or
-                math.abs(obox.right_bottom.x - box.left_top.x) < eps
-            local overlap_y = math.min(box.right_bottom.y, obox.right_bottom.y) -
-                math.max(box.left_top.y, obox.left_top.y) > eps
-            local touch_y = math.abs(box.right_bottom.y - obox.left_top.y) < eps or
-                math.abs(obox.right_bottom.y - box.left_top.y) < eps
-            local overlap_x = math.min(box.right_bottom.x, obox.right_bottom.x) -
-                math.max(box.left_top.x, obox.left_top.x) > eps
-            if (touch_x and overlap_y) or (touch_y and overlap_x) then
-                count = count + 1
+            local oproto, _, _, oname = tools.get_effective_entity_info(other)
+            if oname == ename then
+                local opos = other.position
+                local ow = oproto.tile_width
+                local oh = oproto.tile_height
+                local obox = {
+                    left_top = { x = opos.x - ow / 2, y = opos.y - oh / 2 },
+                    right_bottom = { x = opos.x + ow / 2, y = opos.y + oh / 2 }
+                }
+                local touch_x = math.abs(box.right_bottom.x - obox.left_top.x) < eps or
+                    math.abs(obox.right_bottom.x - box.left_top.x) < eps
+                local overlap_y = math.min(box.right_bottom.y, obox.right_bottom.y) -
+                    math.max(box.left_top.y, obox.left_top.y) > eps
+                local touch_y = math.abs(box.right_bottom.y - obox.left_top.y) < eps or
+                    math.abs(obox.right_bottom.y - box.left_top.y) < eps
+                local overlap_x = math.min(box.right_bottom.x, obox.right_bottom.x) -
+                    math.max(box.left_top.x, obox.left_top.x) > eps
+                if (touch_x and overlap_y) or (touch_y and overlap_x) then
+                    count = count + 1
+                end
             end
         end
     end
     return count * proto_bonus
+end
+
+local offshore_intake_offsets = {
+    [defines.direction.north] = { 0, 1 },
+    [defines.direction.east] = { -1, 0 },
+    [defines.direction.south] = { 0, -1 },
+    [defines.direction.west] = { 1, 0 },
+}
+
+---@param entity LuaEntity
+---@param fb_proto LuaFluidBoxPrototype?
+---@return string?
+local function get_offshore_pump_fluid(entity, fb_proto)
+    local fluid_name = get_fluid_from_box(entity, 1, fb_proto)
+    if fluid_name then
+        return fluid_name
+    end
+    local surface = entity.surface
+    local pos = entity.position
+    local intake = offshore_intake_offsets[entity.direction]
+    local candidates = {}
+    if intake then
+        table.insert(candidates, intake)
+    end
+    table.insert(candidates, { 0, 0 })
+    for _, dir in pairs(offshore_intake_offsets) do
+        table.insert(candidates, dir)
+    end
+    for _, offset in ipairs(candidates) do
+        local tile = surface.get_tile(math.floor(pos.x + offset[1]), math.floor(pos.y + offset[2]))
+        if tile and tile.valid and tile.prototype and tile.prototype.fluid then
+            return tile.prototype.fluid.name
+        end
+    end
+    return nil
 end
 
 ---@param factory Factory
@@ -832,716 +893,765 @@ function Production.load_structure(factory, entities)
     local ingredients_with_temperature = {}
     local products_with_temperature = {}
     for _, entity in pairs(entities) do
-        if entity.valid and
-            not black_list_subgroups[entity.prototype.subgroup.name] and
-            not black_list_machines[entity.name] then
-            ---@type Machine
-            local machine = machine_map[entity.unit_number]
-            if not machine then
-                machine = Production.add_machine(factory, entity)
-            end
-            table.insert(machines, machine)
-            machine.usage = 1
-
-            local previous_recipe = machine.recipe_name
-            machine.recipe_name = nil
-            machine.recipe_quality = nil
-            machine.quality_bonus = nil
-            machine.solver_key = nil
-            if machine.type == "assembling-machine" or machine.type == "furnace" or machine.type == "rocket-silo" then
-                local recipe, quality = get_recipe(entity)
-                local recipe_quality = (type(quality) == "string" and quality) or (quality and quality.name) or "normal"
-                local caps = tools.entity_capabilities[entity.type]
-                local quality_bonus = (caps and caps.effects and entity.effects and entity.effects.quality or 0) / 10
-                if quality_bonus < 0 then quality_bonus = 0 end
-
-                machine.theorical_craft_s = 0
-                if recipe and recipe.products then
-                    if #recipe.products == 1 then
-                        local product = recipe.products[1]
-                        if product.independent_probability == 0 then
-                            goto skip_voider
-                        end
+        if entity.valid then
+            local proto, quality, etype, ename, is_ghost = tools.get_effective_entity_info(entity)
+            if tools.supported_types[etype] and
+                not black_list_subgroups[proto.subgroup.name] and
+                not black_list_machines[ename] then
+                ---@type Machine
+                local machine = machine_map[entity.unit_number]
+                if not machine then
+                    machine = Production.add_machine(factory, entity)
+                else
+                    local qname = quality and quality.name or "normal"
+                    if machine.name ~= ename or machine.type ~= etype or machine.quality_name ~= qname then
+                        machine.name = ename
+                        machine.type = etype
+                        machine.quality_name = qname
+                        factory.structure_change = true
                     end
+                end
+                table.insert(machines, machine)
+                machine.usage = 1
 
-                    machine.theorical_craft_s = ((120 / recipe.energy) * entity.crafting_speed) / 120
-                    machine.recipe_name = recipe.name
-                    machine.recipe_quality = recipe_quality
-                    machine.quality_bonus = quality_bonus
-                    machine.solver_key = make_solver_key(recipe.name, recipe_quality, quality_bonus)
+                local previous_recipe = machine.recipe_name
+                local previous_craft_s = machine.theorical_craft_s
+                local previous_prod = machine.productivity
+                local previous_quality_bonus = machine.quality_bonus
+                machine.recipe_name = nil
+                machine.recipe_quality = nil
+                machine.quality_bonus = nil
+                machine.solver_key = nil
+                local eff = tools.get_effective_effects(entity)
+                if machine.type == "assembling-machine" or machine.type == "furnace" or machine.type == "rocket-silo" then
+                    local recipe, rquality = get_recipe(entity)
+                    local recipe_quality = (type(rquality) == "string" and rquality) or (rquality and rquality.name) or "normal"
+                    local caps = tools.entity_capabilities[etype]
+                    local quality_bonus = (caps and caps.effects and eff.quality or 0) / 10
+                    if quality_bonus < 0 then quality_bonus = 0 end
 
-                    local productivity_bonus = entity.productivity_bonus
-                    if machine.type == "assembling-machine" or machine.type == "rocket-silo" then
-                        productivity_bonus = productivity_bonus + recipe.productivity_bonus
-                    end
-                    machine.productivity = productivity_bonus + 1
-
-                    local theorical_craft_s = machine.theorical_craft_s
-                    machine.produced_craft_s = theorical_craft_s + productivity_bonus * theorical_craft_s
-
-                    local ingredients = {}
-                    machine.ingredients_info = {}
-                    for _, ingredient in ipairs(recipe.ingredients) do
-                        local amount = ingredient.amount
-                        local itype = ingredient.type
-                        local ing_quality = (itype == "item") and recipe_quality or nil
-                        local product_name = commons.make_product_key(itype, ingredient.name, ing_quality)
-                        local maximum_temperature
-                        local minimum_temperature
-                        if use_temperature and itype == "fluid" then
-                            ---@diagnostic disable-next-line: undefined-field
-                            maximum_temperature = ingredient.maximum_temperature
-                            ---@diagnostic disable-next-line: undefined-field
-                            minimum_temperature = ingredient.minimum_temperature
-
-                            if maximum_temperature or minimum_temperature then
-                                product_name = product_name .. "@"
-                                if minimum_temperature and minimum_temperature > -1e300 then
-                                    product_name = product_name .. minimum_temperature
-                                end
-                                product_name = product_name .. "@"
-                                if maximum_temperature and maximum_temperature < 1e300 then
-                                    product_name = product_name .. maximum_temperature;;
-                                end
-                                machines_with_temperature[machine.id] = machine
-                                local iwt = ingredients_with_temperature[ingredient.name]
-                                if not iwt then
-                                    iwt = {}
-                                    ingredients_with_temperature[ingredient.name] = iwt
-                                end
-                                table.insert(iwt, {
-                                    name = product_name,
-                                    minimum_temperature = minimum_temperature,
-                                    maximum_temperature = maximum_temperature
-                                })
+                    machine.theorical_craft_s = 0
+                    if recipe and recipe.products then
+                        if #recipe.products == 1 then
+                            local product = recipe.products[1]
+                            if product.independent_probability == 0 then
+                                goto skip_voider
                             end
                         end
 
-                        ingredients[product_name] = (ingredients[product_name] or 0) + amount
-                        table.insert(machine.ingredients_info, {
-                            name = ingredient.name,
-                            type = itype,
-                            amount = amount,
-                            quality = ing_quality,
-                            key = product_name,
-                            minimum_temperature = minimum_temperature,
-                            maximum_temperature = maximum_temperature
-                        })
+                        local crafting_speed = proto.get_crafting_speed(quality) * math.max(0.2, 1 + eff.speed)
+                        machine.theorical_craft_s = ((120 / recipe.energy) * crafting_speed) / 120
+                        machine.recipe_name = recipe.name
+                        machine.recipe_quality = recipe_quality
+                        machine.quality_bonus = quality_bonus
+                        machine.solver_key = make_solver_key(recipe.name, recipe_quality, quality_bonus)
 
-                        local old_count = ingredient_map[product_name] or 0
-                        ingredient_map[product_name] = old_count + amount * machine.theorical_craft_s
-                    end
-                    machine.ingredients = ingredients
-
-                    local products = {}
-                    machine.product_infos = {}
-                    for _, product in ipairs(recipe.products) do
-                        local pmax = (product.shared_probability and (product.shared_probability.max - product.shared_probability.min)) or 1
-                        local probability = (product.independent_probability or 1) * pmax
-
-                        local amount = product.amount or ((product.amount_max + product.amount_min) / 2)
-                        amount = amount + (product.extra_count_fraction or 0)
-
-                        local total
-                        if product.ignored_by_productivity then
-                            total = (amount + math.max(0, (amount - product.ignored_by_productivity)) * productivity_bonus) * probability * theorical_craft_s
-                        else
-                            total = (1 + productivity_bonus) * probability * theorical_craft_s * amount
+                        local productivity_bonus = eff.productivity
+                        if machine.type == "assembling-machine" or machine.type == "rocket-silo" then
+                            productivity_bonus = productivity_bonus + recipe.productivity_bonus
                         end
-                        amount = total / machine.produced_craft_s
+                        machine.productivity = productivity_bonus + 1
 
-                        if product.type == "item" then
-                            local qdist = get_quality_distribution(recipe_quality, quality_bonus, entity.force)
-                            for _, qentry in ipairs(qdist) do
-                                local q_amount = amount * qentry.probability
-                                local product_name = commons.make_product_key("item", product.name, qentry.quality)
+                        local theorical_craft_s = machine.theorical_craft_s
+                        machine.produced_craft_s = theorical_craft_s + productivity_bonus * theorical_craft_s
+
+                        local ingredients = {}
+                        machine.ingredients_info = {}
+                        for _, ingredient in ipairs(recipe.ingredients) do
+                            local amount = ingredient.amount
+                            local itype = ingredient.type
+                            local ing_quality = (itype == "item") and recipe_quality or nil
+                            local product_name = commons.make_product_key(itype, ingredient.name, ing_quality)
+                            local maximum_temperature
+                            local minimum_temperature
+                            if use_temperature and itype == "fluid" then
+                                ---@diagnostic disable-next-line: undefined-field
+                                maximum_temperature = ingredient.maximum_temperature
+                                ---@diagnostic disable-next-line: undefined-field
+                                minimum_temperature = ingredient.minimum_temperature
+
+                                if maximum_temperature or minimum_temperature then
+                                    product_name = product_name .. "@"
+                                    if minimum_temperature and minimum_temperature > -1e300 then
+                                        product_name = product_name .. minimum_temperature
+                                    end
+                                    product_name = product_name .. "@"
+                                    if maximum_temperature and maximum_temperature < 1e300 then
+                                        product_name = product_name .. maximum_temperature;;
+                                    end
+                                    machines_with_temperature[machine.id] = machine
+                                    local iwt = ingredients_with_temperature[ingredient.name]
+                                    if not iwt then
+                                        iwt = {}
+                                        ingredients_with_temperature[ingredient.name] = iwt
+                                    end
+                                    table.insert(iwt, {
+                                        name = product_name,
+                                        minimum_temperature = minimum_temperature,
+                                        maximum_temperature = maximum_temperature
+                                    })
+                                end
+                            end
+
+                            ingredients[product_name] = (ingredients[product_name] or 0) + amount
+                            table.insert(machine.ingredients_info, {
+                                name = ingredient.name,
+                                type = itype,
+                                amount = amount,
+                                quality = ing_quality,
+                                key = product_name,
+                                minimum_temperature = minimum_temperature,
+                                maximum_temperature = maximum_temperature
+                            })
+
+                            local old_count = ingredient_map[product_name] or 0
+                            ingredient_map[product_name] = old_count + amount * machine.theorical_craft_s
+                        end
+                        machine.ingredients = ingredients
+
+                        local products = {}
+                        machine.product_infos = {}
+                        for _, product in ipairs(recipe.products) do
+                            local pmax = (product.shared_probability and (product.shared_probability.max - product.shared_probability.min)) or 1
+                            local probability = (product.independent_probability or 1) * pmax
+
+                            local amount = product.amount or ((product.amount_max + product.amount_min) / 2)
+                            amount = amount + (product.extra_count_fraction or 0)
+
+                            local total
+                            if product.ignored_by_productivity then
+                                total = (amount + math.max(0, (amount - product.ignored_by_productivity)) * productivity_bonus) * probability * theorical_craft_s
+                            else
+                                total = (1 + productivity_bonus) * probability * theorical_craft_s * amount
+                            end
+                            amount = total / machine.produced_craft_s
+
+                            if product.type == "item" then
+                                local qdist = get_quality_distribution(recipe_quality, quality_bonus, entity.force)
+                                for _, qentry in ipairs(qdist) do
+                                    local q_amount = amount * qentry.probability
+                                    local product_name = commons.make_product_key("item", product.name, qentry.quality)
+                                    if not products[product_name] then
+                                        products[product_name] = q_amount
+                                        table.insert(machine.product_infos, {
+                                            name = product.name,
+                                            type = product.type,
+                                            amount = q_amount,
+                                            quality = qentry.quality,
+                                            key = product_name,
+                                            ignored_by_productivity = product.ignored_by_productivity
+                                        })
+                                    else
+                                        products[product_name] = products[product_name] + q_amount
+                                        for _, product_info in pairs(machine.product_infos) do
+                                            if product_info.key == product_name then
+                                                product_info.amount = product_info.amount + q_amount
+                                            end
+                                        end
+                                    end
+                                    local old_count = product_map[product_name] or 0
+                                    product_map[product_name] = old_count + machine.produced_craft_s * q_amount
+                                end
+                            else
+                                local product_name = product.type .. "/" .. product.name
+                                local temperature
+                                if use_temperature and product.type == "fluid" then
+                                    ---@diagnostic disable-next-line: undefined-field
+                                    temperature = product.temperature
+                                    if temperature then
+                                        product_name = product_name .. "@" .. temperature
+                                        machines_with_temperature[machine.id] = machine
+                                        local pwt = products_with_temperature[product.name]
+                                        if not pwt then
+                                            pwt = {}
+                                            products_with_temperature[product.name] = pwt
+                                        end
+                                        table.insert(pwt, {
+                                            name = product_name,
+                                            temperature = temperature
+                                        })
+                                    end
+                                end
+
                                 if not products[product_name] then
-                                    products[product_name] = q_amount
+                                    products[product_name] = amount
                                     table.insert(machine.product_infos, {
                                         name = product.name,
                                         type = product.type,
-                                        amount = q_amount,
-                                        quality = qentry.quality,
+                                        amount = amount,
                                         key = product_name,
+                                        temperature = temperature,
                                         ignored_by_productivity = product.ignored_by_productivity
                                     })
                                 else
-                                    products[product_name] = products[product_name] + q_amount
+                                    products[product_name] = products[product_name] + amount
+                                    local name = product.name
                                     for _, product_info in pairs(machine.product_infos) do
-                                        if product_info.key == product_name then
-                                            product_info.amount = product_info.amount + q_amount
+                                        if product_info.name == name and product_info.temperature == temperature then
+                                            product_info.amount = product_info.amount + amount
                                         end
                                     end
                                 end
+
                                 local old_count = product_map[product_name] or 0
-                                product_map[product_name] = old_count + machine.produced_craft_s * q_amount
+                                local pamount = machine.produced_craft_s * amount
+                                product_map[product_name] = old_count + pamount
+                            end
+                        end
+                        if #recipe.products <= 1 then
+                            machine.first_product_name = nil
+                        end
+                        machine.products = products
+                    end
+                    machine.energy_usage = proto.get_max_energy_usage(quality)
+                    machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, eff.consumption))
+                    ::skip_voider::
+                elseif machine.type == "mining-drill" then
+                    local prototype = proto
+                    local productivity_bonus = eff.productivity
+                    local speed_bonus = eff.speed
+
+                    local position = entity.position
+                    local radius = prototype.mining_drill_radius + 0.01
+                    local resource_entities =
+                        entity.surface.find_entities_filtered {
+                            area = {
+                                left_top = {
+                                    x = position.x - radius,
+                                    y = position.y - radius
+                                },
+                                right_bottom = {
+                                    x = position.x + radius,
+                                    y = position.y + radius
+                                }
+                            },
+                            type = "resource"
+                        }
+
+                    local resources = {}
+                    local num_resource_entities = 0
+                    local quality_bonus = (eff.quality or 0) / 10
+                    if quality_bonus < 0 then quality_bonus = 0 end
+                    machine.recipe_quality = "normal"
+                    machine.quality_bonus = quality_bonus
+                    machine.theorical_craft_s = 0
+                    machine.craft_per_s = 0
+                    machine.products = {}
+                    machine.product_infos = {}
+                    machine.ingredients = {}
+                    machine.ingredients_info = {}
+                    for i = 1, #resource_entities do
+                        local resource = resource_entities[i]
+                        local resource_name = resource.name
+                        local res = resources[resource_name]
+
+                        if not res then
+                            local resource_prototype = resource.prototype
+                            local is_minable = prototype.resource_categories[resource_prototype.resource_category]
+                            if is_minable then
+                                local mineable_properties = resource_prototype.mineable_properties
+
+                                resources[resource_name] = {
+                                    occurrences = 1,
+                                    products = mineable_properties.products,
+                                    mining_time = mineable_properties.mining_time,
+                                    required_fluid = mineable_properties.required_fluid,
+                                    fluid_amount = mineable_properties.fluid_amount
+                                }
+                                res = resources[resource_name]
+                                num_resource_entities = num_resource_entities + 1
+                                if resource_prototype.infinite_resource then
+                                    res.mining_time = (res.mining_time / (resource.amount / resource_prototype.normal_resource_amount))
+                                    if not machine.recipe_name then
+                                        machine.recipe_name = resource_name
+                                    end
+                                end
                             end
                         else
-                            local product_name = product.type .. "/" .. product.name
-                            local temperature
-                            if use_temperature and product.type == "fluid" then
-                                ---@diagnostic disable-next-line: undefined-field
-                                temperature = product.temperature
-                                if temperature then
-                                    product_name = product_name .. "@" .. temperature
-                                    machines_with_temperature[machine.id] = machine
-                                    local pwt = products_with_temperature[product.name]
-                                    if not pwt then
-                                        pwt = {}
-                                        products_with_temperature[product.name] = pwt
-                                    end
-                                    table.insert(pwt, {
-                                        name = product_name,
-                                        temperature = temperature
-                                    })
-                                end
-                            end
-
-                            if not products[product_name] then
-                                products[product_name] = amount
-                                table.insert(machine.product_infos, {
-                                    name = product.name,
-                                    type = product.type,
-                                    amount = amount,
-                                    key = product_name,
-                                    temperature = temperature,
-                                    ignored_by_productivity = product.ignored_by_productivity
-                                })
-                            else
-                                products[product_name] = products[product_name] + amount
-                                local name = product.name
-                                for _, product_info in pairs(machine.product_infos) do
-                                    if product_info.name == name and product_info.temperature == temperature then
-                                        product_info.amount = product_info.amount + amount
-                                    end
-                                end
-                            end
-
-                            local old_count = product_map[product_name] or 0
-                            local pamount = machine.produced_craft_s * amount
-                            product_map[product_name] = old_count + pamount
-                        end
-                    end
-                    if #recipe.products <= 1 then
-                        machine.first_product_name = nil
-                    end
-                    machine.products = products
-                end
-                machine.energy_usage = entity.prototype.energy_usage
-                machine.reqenergy = machine.energy_usage * (1 + entity.consumption_bonus)
-                ::skip_voider::
-            elseif machine.type == "mining-drill" then
-                local prototype = entity.prototype
-                local productivity_bonus = entity.productivity_bonus
-                local speed_bonus = entity.speed_bonus
-
-                local position = entity.position
-                local radius = prototype.mining_drill_radius + 0.01
-                local resource_entities =
-                    entity.surface.find_entities_filtered {
-                        area = {
-                            left_top = {
-                                x = position.x - radius,
-                                y = position.y - radius
-                            },
-                            right_bottom = {
-                                x = position.x + radius,
-                                y = position.y + radius
-                            }
-                        },
-                        type = "resource"
-                    }
-
-                local resources = {}
-                local num_resource_entities = 0
-                local quality_bonus = (entity.effects and entity.effects.quality or 0) / 10
-                if quality_bonus < 0 then quality_bonus = 0 end
-                machine.recipe_quality = "normal"
-                machine.quality_bonus = quality_bonus
-                machine.theorical_craft_s = 0
-                machine.craft_per_s = 0
-                machine.products = {}
-                machine.product_infos = {}
-                machine.ingredients = {}
-                machine.ingredients_info = {}
-                for i = 1, #resource_entities do
-                    local resource = resource_entities[i]
-                    local resource_name = resource.name
-                    local res = resources[resource_name]
-
-                    if not res then
-                        local resource_prototype = resource.prototype
-                        local is_minable = prototype.resource_categories[resource_prototype.resource_category]
-                        if is_minable then
-                            local mineable_properties = resource_prototype.mineable_properties
-
-                            resources[resource_name] = {
-                                occurrences = 1,
-                                products = mineable_properties.products,
-                                mining_time = mineable_properties.mining_time
-                            }
-                            res = resources[resource_name]
+                            res.occurrences = res.occurrences + 1
                             num_resource_entities = num_resource_entities + 1
-                            if resource_prototype.infinite_resource then
-                                res.mining_time = (res.mining_time / (resource.amount / resource_prototype.normal_resource_amount))
-                                if not machine.recipe_name then
-                                    machine.recipe_name = resource_name
-                                end
-                            end
                         end
-                    else
-                        res.occurrences = res.occurrences + 1
-                        num_resource_entities = num_resource_entities + 1
                     end
-                end
 
-                machine.productivity = (productivity_bonus + 1)
-                if num_resource_entities > 0 then
-                    local drill_multiplier = (prototype.mining_speed * (speed_bonus + 1))
+                    machine.productivity = (productivity_bonus + 1)
+                    if num_resource_entities > 0 then
+                        local drill_multiplier = (prototype.mining_speed * math.max(0.2, speed_bonus + 1))
 
-                    for _, resource_data in pairs(resources) do
-                        local resource_multiplier = ((drill_multiplier / resource_data.mining_time) * (resource_data.occurrences / num_resource_entities))
-                        local product_per_second
-                        product_per_second = resource_multiplier
-                        machine.theorical_craft_s = product_per_second
+                        for _, resource_data in pairs(resources) do
+                            local resource_multiplier = ((drill_multiplier / resource_data.mining_time) * (resource_data.occurrences / num_resource_entities))
+                            local product_per_second
+                            product_per_second = resource_multiplier
+                            machine.theorical_craft_s = product_per_second
 
-                        for _, product in pairs(resource_data.products or {}) do
-                            local amount = product.amount
-                            if not amount then
-                                amount = (product.amount_max + product.amount_min) / 2
+                            if resource_data.required_fluid and resource_data.fluid_amount and resource_data.fluid_amount > 0 then
+                                local fluid_per_cycle = resource_data.fluid_amount / 10
+                                local fluid_key = "fluid/" .. resource_data.required_fluid
+                                machine.ingredients[fluid_key] = (machine.ingredients[fluid_key] or 0) + fluid_per_cycle
+                                table.insert(machine.ingredients_info, {
+                                    name = resource_data.required_fluid,
+                                    type = "fluid",
+                                    amount = fluid_per_cycle,
+                                    key = fluid_key
+                                })
+                                ingredient_map[fluid_key] = (ingredient_map[fluid_key] or 0) + fluid_per_cycle * product_per_second
                             end
-                            local pmax = (product.shared_probability and product.shared_probability.max) or 1
-                            amount = amount * (product.independent_probability or 1) * pmax
 
-                            if product.type == "item" then
-                                local qdist = get_quality_distribution("normal", quality_bonus, entity.force)
-                                for _, qentry in ipairs(qdist) do
-                                    local q_amount = amount * qentry.probability
-                                    local q_key = commons.make_product_key("item", product.name, qentry.quality)
-                                    machine.products[q_key] = (machine.products[q_key] or 0) + q_amount
+                            for _, product in pairs(resource_data.products or {}) do
+                                local amount = product.amount
+                                if not amount then
+                                    amount = (product.amount_max + product.amount_min) / 2
+                                end
+                                local pmax = (product.shared_probability and product.shared_probability.max) or 1
+                                amount = amount * (product.independent_probability or 1) * pmax
+
+                                if product.type == "item" then
+                                    local qdist = get_quality_distribution("normal", quality_bonus, entity.force)
+                                    for _, qentry in ipairs(qdist) do
+                                        local q_amount = amount * qentry.probability
+                                        local q_key = commons.make_product_key("item", product.name, qentry.quality)
+                                        machine.products[q_key] = (machine.products[q_key] or 0) + q_amount
+                                        table.insert(machine.product_infos, {
+                                            name = product.name,
+                                            type = product.type,
+                                            amount = q_amount,
+                                            quality = qentry.quality,
+                                            key = q_key
+                                        })
+                                        local old_count = product_map[q_key] or 0
+                                        product_map[q_key] = old_count + q_amount * product_per_second * machine.productivity
+                                    end
+                                else
+                                    local name = product.type .. "/" .. product.name
+                                    machine.products[name] = (machine.products[name] or 0) + amount
+
                                     table.insert(machine.product_infos, {
                                         name = product.name,
                                         type = product.type,
-                                        amount = q_amount,
-                                        quality = qentry.quality,
-                                        key = q_key
+                                        amount = amount,
+                                        key = name
                                     })
-                                    local old_count = product_map[q_key] or 0
-                                    product_map[q_key] = old_count + q_amount * product_per_second * machine.productivity
+
+                                    local old_count = product_map[name] or 0
+                                    product_map[name] = old_count + amount * product_per_second * machine.productivity
                                 end
-                            else
-                                local name = product.type .. "/" .. product.name
-                                machine.products[name] = (machine.products[name] or 0) + amount
-
-                                table.insert(machine.product_infos, {
-                                    name = product.name,
-                                    type = product.type,
-                                    amount = amount,
-                                    key = name
-                                })
-
-                                local old_count = product_map[name] or 0
-                                product_map[name] = old_count + amount * product_per_second * machine.productivity
                             end
                         end
                     end
-                end
 
-                if (machine.product_infos and #machine.product_infos > 0) then
-                    machine.recipe_name = machine.product_infos[1].type .. "/" .. machine.product_infos[1].name
-                    machine.solver_key = make_solver_key(machine.recipe_name, "normal", quality_bonus)
-                end
+                    if (machine.product_infos and #machine.product_infos > 0) then
+                        machine.recipe_name = machine.product_infos[1].type .. "/" .. machine.product_infos[1].name
+                        machine.solver_key = make_solver_key(machine.recipe_name, "normal", quality_bonus)
+                    end
 
-                machine.energy_usage = entity.prototype.energy_usage
-                machine.reqenergy = machine.energy_usage * (1 + entity.consumption_bonus)
-                machine.produced_craft_s = machine.theorical_craft_s * (machine.productivity or 1)
-                machine.first_product_count = 1
-            elseif machine.type == "lab" then
-                local prototype = entity.prototype
-                local current_research = entity.force.current_research
-                machine.theorical_craft_s = 0
-                machine.produced_craft_s = nil
-                machine.ingredients = {}
-                machine.ingredients_info = {}
-                machine.products = {}
-                machine.product_infos = {}
+                    machine.energy_usage = proto.get_max_energy_usage(quality)
+                    machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, eff.consumption))
+                    machine.produced_craft_s = machine.theorical_craft_s * (machine.productivity or 1)
+                    machine.first_product_count = 1
+                elseif machine.type == "lab" then
+                    local prototype = proto
+                    local current_research = entity.force.current_research or entity.force.previous_research
+                    machine.theorical_craft_s = 0
+                    machine.produced_craft_s = nil
+                    machine.ingredients = {}
+                    machine.ingredients_info = {}
+                    machine.products = {}
+                    machine.product_infos = {}
 
-                local can_research = false
-                if current_research and current_research.research_unit_energy and current_research.research_unit_energy > 0 then
-                    local lab_inputs = {}
-                    if prototype.lab_inputs then
-                        for _, input_name in pairs(prototype.lab_inputs) do
-                            lab_inputs[input_name] = true
+                    local can_research = false
+                    if current_research and current_research.research_unit_energy and current_research.research_unit_energy > 0 then
+                        local lab_inputs = {}
+                        if prototype.lab_inputs then
+                            for _, input_name in pairs(prototype.lab_inputs) do
+                                lab_inputs[input_name] = true
+                            end
+                        end
+                        can_research = true
+                        for _, ingredient in ipairs(current_research.research_unit_ingredients) do
+                            if not lab_inputs[ingredient.name] then
+                                can_research = false
+                                break
+                            end
                         end
                     end
-                    can_research = true
-                    for _, ingredient in ipairs(current_research.research_unit_ingredients) do
-                        if not lab_inputs[ingredient.name] then
-                            can_research = false
-                            break
+
+                    if can_research then
+                        ---@cast current_research -nil
+                        local base_speed = prototype.get_researching_speed(quality) or 1
+                        local speed_multiplier = math.max(0.2, 1 + eff.speed)
+                        local effective_speed = base_speed * speed_multiplier
+                        local unit_time_s = current_research.research_unit_energy / 60
+
+                        machine.theorical_craft_s = effective_speed / unit_time_s
+                        machine.recipe_name = "technology/" .. current_research.name
+
+                        local productivity_bonus = eff.productivity
+                        machine.productivity = 1 + productivity_bonus
+                        machine.produced_craft_s = machine.theorical_craft_s * machine.productivity
+
+                        local drain_rate = (prototype.science_pack_drain_rate_percent or 100) / 100
+                        local ingredients = {}
+                        for _, ingredient in ipairs(current_research.research_unit_ingredients) do
+                            local amount = ingredient.amount * drain_rate
+                            local type = ingredient.type or "item"
+                            local product_name = type .. "/" .. ingredient.name
+                            ingredients[product_name] = amount
+                            table.insert(machine.ingredients_info, {
+                                name = ingredient.name,
+                                type = type,
+                                amount = amount
+                            })
+                            local old_count = ingredient_map[product_name] or 0
+                            ingredient_map[product_name] = old_count + amount * machine.theorical_craft_s
                         end
-                    end
-                end
+                        machine.ingredients = ingredients
 
-                if can_research then
-                    ---@cast current_research -nil
-                    local base_speed = prototype.get_researching_speed(entity.quality) or 1
-                    local speed_multiplier = math.max(0.2, 1 + entity.speed_bonus)
-                    local effective_speed = base_speed * speed_multiplier
-                    local unit_time_s = current_research.research_unit_energy / 60
-
-                    machine.theorical_craft_s = effective_speed / unit_time_s
-                    machine.recipe_name = "technology/" .. current_research.name
-
-                    local productivity_bonus = entity.productivity_bonus
-                    machine.productivity = 1 + productivity_bonus
-                    machine.produced_craft_s = machine.theorical_craft_s * machine.productivity
-
-                    local drain_rate = (prototype.science_pack_drain_rate_percent or 100) / 100
-                    local ingredients = {}
-                    for _, ingredient in ipairs(current_research.research_unit_ingredients) do
-                        local amount = ingredient.amount * drain_rate
-                        local type = ingredient.type or "item"
-                        local product_name = type .. "/" .. ingredient.name
-                        ingredients[product_name] = amount
-                        table.insert(machine.ingredients_info, {
-                            name = ingredient.name,
-                            type = type,
-                            amount = amount
+                        local tech_product_name = "technology/" .. current_research.name
+                        machine.products = { [tech_product_name] = 1 }
+                        table.insert(machine.product_infos, {
+                            name = current_research.name,
+                            type = "technology",
+                            amount = 1,
+                            key = tech_product_name
                         })
-                        local old_count = ingredient_map[product_name] or 0
-                        ingredient_map[product_name] = old_count + amount * machine.theorical_craft_s
+                        product_map[tech_product_name] = (product_map[tech_product_name] or 0) + machine.produced_craft_s
                     end
-                    machine.ingredients = ingredients
 
-                    local tech_product_name = "technology/" .. current_research.name
-                    machine.products = { [tech_product_name] = 1 }
-                    table.insert(machine.product_infos, {
-                        name = current_research.name,
-                        type = "technology",
-                        amount = 1,
-                        key = tech_product_name
-                    })
-                    product_map[tech_product_name] = (product_map[tech_product_name] or 0) + machine.produced_craft_s
-                end
-
-                machine.energy_usage = prototype.get_max_energy_usage(entity.quality)
-                machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
-            elseif machine.type == "offshore-pump" then
-                local prototype = entity.prototype
-                local fb_protos = prototype.fluidbox_prototypes
-                local fluid_name = get_fluid_from_box(entity, 1, fb_protos and fb_protos[1])
-                local pumping_speed = (prototype.get_pumping_speed and prototype.get_pumping_speed(entity.quality) or prototype.pumping_speed or 0) * 60
-                if fluid_name and pumping_speed > 0 then
-                    machine.recipe_name = "fluid/" .. fluid_name
-                    set_fixed_io(machine, ingredient_map, product_map, {}, {
-                        { name = fluid_name, type = "fluid", amount = pumping_speed }
-                    })
-                end
-                machine.energy_usage = prototype.get_max_energy_usage(entity.quality)
-                machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
-            elseif machine.type == "agricultural-tower" then
-                local prototype = entity.prototype
-                local owned_plants = entity.owned_plants
-                local plant_proto
-                local plant_count = 0
-                if owned_plants and #owned_plants > 0 then
-                    plant_proto = owned_plants[1].prototype
-                    plant_count = #owned_plants
-                else
-                    local inv = entity.get_inventory(defines.inventory.agricultural_tower_input)
-                    if inv and inv.valid then
-                        for idx = 1, #inv do
-                            local stack = inv[idx]
-                            if stack.valid_for_read then
-                                local item_proto = prototypes.item[stack.name]
-                                if item_proto and item_proto.plant_result then
-                                    plant_proto = item_proto.plant_result
+                    machine.energy_usage = prototype.get_max_energy_usage(quality)
+                    machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, eff.consumption))
+                elseif machine.type == "offshore-pump" then
+                    local prototype = proto
+                    local fb_protos = prototype.fluidbox_prototypes
+                    local fluid_name = get_offshore_pump_fluid(entity, fb_protos and fb_protos[1])
+                    local pumping_speed = (prototype.get_pumping_speed and prototype.get_pumping_speed(quality) or prototype.pumping_speed or 0) * 60
+                    if fluid_name and pumping_speed > 0 then
+                        machine.recipe_name = "fluid/" .. fluid_name
+                        set_fixed_io(machine, ingredient_map, product_map, {}, {
+                            { name = fluid_name, type = "fluid", amount = pumping_speed }
+                        })
+                    end
+                    machine.energy_usage = prototype.get_max_energy_usage(quality)
+                    machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, eff.consumption))
+                elseif machine.type == "agricultural-tower" then
+                    local prototype = proto
+                    local owned_plants = (not is_ghost) and entity.owned_plants or nil
+                    local plant_proto
+                    local plant_count = 0
+                    if owned_plants and #owned_plants > 0 then
+                        plant_proto = owned_plants[1].prototype
+                        plant_count = #owned_plants
+                    elseif not is_ghost then
+                        local inv = entity.get_inventory(defines.inventory.agricultural_tower_input)
+                        if inv and inv.valid then
+                            for idx = 1, #inv do
+                                local stack = inv[idx]
+                                if stack.valid_for_read then
+                                    local item_proto = prototypes.item[stack.name]
+                                    if item_proto and item_proto.plant_result then
+                                        plant_proto = item_proto.plant_result
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if plant_proto and plant_proto.growth_ticks and plant_proto.growth_ticks > 0 and plant_count > 0 then
+                        local harvest_rate = plant_count * 60 / plant_proto.growth_ticks
+                        local ing_list = {}
+                        local prod_list = {}
+                        local seed_name = get_seed_for_plant(plant_proto.name)
+                        if seed_name then
+                            table.insert(ing_list, { name = seed_name, type = "item", amount = harvest_rate })
+                        end
+                        local has_output_fluidbox = false
+                        if prototype.fluidbox_prototypes then
+                            for _, fb_proto in ipairs(prototype.fluidbox_prototypes) do
+                                if fb_proto.production_type == "output" or fb_proto.production_type == "input-output" then
+                                    has_output_fluidbox = true
                                     break
                                 end
                             end
                         end
-                    end
-                end
-                if plant_proto and plant_proto.growth_ticks and plant_proto.growth_ticks > 0 and plant_count > 0 then
-                    local harvest_rate = plant_count * 60 / plant_proto.growth_ticks
-                    local ing_list = {}
-                    local prod_list = {}
-                    local seed_name = get_seed_for_plant(plant_proto.name)
-                    if seed_name then
-                        table.insert(ing_list, { name = seed_name, type = "item", amount = harvest_rate })
-                    end
-                    local mine_props = plant_proto.mineable_properties
-                    if mine_props and mine_props.products then
-                        for _, product in pairs(mine_props.products) do
-                            local amount = product.amount or ((product.amount_max + product.amount_min) / 2)
-                            amount = amount + (product.extra_count_fraction or 0)
-                            local pmax = (product.shared_probability and (product.shared_probability.max - product.shared_probability.min)) or 1
-                            local probability = (product.independent_probability or 1) * pmax
-                            local total_amount = amount * probability * harvest_rate
-                            if total_amount > 0 then
-                                table.insert(prod_list, { name = product.name, type = product.type, amount = total_amount })
+                        local mine_props = plant_proto.mineable_properties
+                        if mine_props and mine_props.products then
+                            for _, product in pairs(mine_props.products) do
+                                if product.type ~= "fluid" or has_output_fluidbox then
+                                    local amount = product.amount or ((product.amount_max + product.amount_min) / 2)
+                                    amount = amount + (product.extra_count_fraction or 0)
+                                    local pmax = (product.shared_probability and (product.shared_probability.max - product.shared_probability.min)) or 1
+                                    local probability = (product.independent_probability or 1) * pmax
+                                    local total_amount = amount * probability * harvest_rate
+                                    if total_amount > 0 then
+                                        table.insert(prod_list, { name = product.name, type = product.type, amount = total_amount })
+                                    end
+                                end
                             end
                         end
-                    end
-                    if #prod_list > 0 then
-                        machine.recipe_name = prod_list[1].type .. "/" .. prod_list[1].name
-                    elseif seed_name then
-                        machine.recipe_name = "item/" .. seed_name
-                    end
-                    set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
-                end
-                machine.energy_usage = prototype.get_max_energy_usage(entity.quality)
-                machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
-            elseif machine.type == "boiler" then
-                local prototype = entity.prototype
-                local fb_protos = prototype.fluidbox_prototypes or {}
-                local in_idx, out_idx
-                for idx, fb_proto in ipairs(fb_protos) do
-                    if fb_proto.production_type == "output" then
-                        out_idx = idx
-                    elseif not in_idx then
-                        in_idx = idx
-                    end
-                end
-                in_idx = in_idx or 1
-                out_idx = out_idx or in_idx
-                local in_fluid, in_temp = get_fluid_from_box(entity, in_idx, fb_protos[in_idx])
-                local out_fluid = get_fluid_from_box(entity, out_idx, fb_protos[out_idx])
-                local max_energy_s = prototype.get_max_energy_usage(entity.quality) * 60
-                local in_proto = in_fluid and prototypes.fluid[in_fluid]
-                local out_proto = out_fluid and prototypes.fluid[out_fluid]
-                local target_temp = prototype.target_temperature
-                if in_proto and out_proto and max_energy_s > 0 and target_temp then
-                    local min_in_temp = prototype.minimum_input_temperature or in_temp or in_proto.default_temperature
-                    local in_delta_t = target_temp - min_in_temp
-                    local in_heat_cap = in_proto.heat_capacity
-
-                    local min_out_temp = prototype.minimum_input_temperature or out_proto.default_temperature
-                    local out_delta_t = target_temp - min_out_temp
-                    local out_heat_cap = out_proto.heat_capacity
-
-                    if in_delta_t > 0 and in_heat_cap and in_heat_cap > 0 and out_delta_t > 0 and out_heat_cap and out_heat_cap > 0 then
-                        local in_fluid_rate = max_energy_s / (in_delta_t * in_heat_cap)
-                        local out_fluid_rate = max_energy_s / (out_delta_t * out_heat_cap)
-                        local ing_list = {
-                            { name = in_fluid, type = "fluid", amount = in_fluid_rate }
-                        }
-                        if prototype.heat_energy_source_prototype then
-                            table.insert(ing_list, { name = "heat_icon", type = "utility", amount = max_energy_s / 1e6 })
+                        if #prod_list > 0 then
+                            machine.recipe_name = prod_list[1].type .. "/" .. prod_list[1].name
+                        elseif seed_name then
+                            machine.recipe_name = "item/" .. seed_name
                         end
-                        local prod_list = {
-                            { name = out_fluid, type = "fluid", amount = out_fluid_rate }
-                        }
-                        machine.recipe_name = "fluid/" .. out_fluid
                         set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
                     end
-                end
-                machine.energy_usage = prototype.get_max_energy_usage(entity.quality)
-                machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
-            elseif machine.type == "generator" then
-                local prototype = entity.prototype
-                local fb_protos = prototype.fluidbox_prototypes
-                local fluid_name, fluid_temp = get_fluid_from_box(entity, 1, fb_protos and fb_protos[1])
-                local fluid_usage_s = (prototype.get_fluid_usage_per_tick(entity.quality) or 0) * 60
-                local max_power_s = (prototype.get_max_power_output(entity.quality) or 0) * 60
-                local effectivity = prototype.effectivity or 1
-                local power_s = max_power_s
-
-                local fluid_proto = fluid_name and prototypes.fluid[fluid_name]
-                if fluid_proto and fluid_temp and fluid_usage_s > 0 then
-                    if prototype.burns_fluid then
-                        power_s = fluid_usage_s * (fluid_proto.fuel_value or 0) * effectivity
-                    else
-                        local temp = math.min(fluid_temp, prototype.maximum_temperature or fluid_temp)
-                        local delta_t = math.max(0, temp - fluid_proto.default_temperature)
-                        power_s = fluid_usage_s * delta_t * (fluid_proto.heat_capacity or 0) * effectivity
-                    end
-                    if max_power_s > 0 and power_s > max_power_s then
-                        if prototype.scale_fluid_usage and power_s > 0 then
-                            fluid_usage_s = fluid_usage_s * (max_power_s / power_s)
+                    machine.energy_usage = prototype.get_max_energy_usage(quality)
+                    machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, eff.consumption))
+                elseif machine.type == "boiler" then
+                    local prototype = proto
+                    local fb_protos = prototype.fluidbox_prototypes or {}
+                    local in_idx, out_idx
+                    for idx, fb_proto in ipairs(fb_protos) do
+                        if fb_proto.production_type == "output" then
+                            out_idx = idx
+                        elseif not in_idx then
+                            in_idx = idx
                         end
-                        power_s = max_power_s
                     end
-                end
+                    in_idx = in_idx or 1
+                    out_idx = out_idx or in_idx
+                    local in_fluid, in_temp = get_fluid_from_box(entity, in_idx, fb_protos[in_idx])
+                    local out_fluid = get_fluid_from_box(entity, out_idx, fb_protos[out_idx])
+                    local max_energy_s = prototype.get_max_energy_usage(quality) * 60
+                    local in_proto = in_fluid and prototypes.fluid[in_fluid]
+                    local out_proto = out_fluid and prototypes.fluid[out_fluid]
+                    local target_temp = prototype.target_temperature
+                    if in_proto and out_proto and max_energy_s > 0 and target_temp then
+                        local min_in_temp = prototype.minimum_input_temperature or in_temp or in_proto.default_temperature
+                        local in_delta_t = target_temp - min_in_temp
+                        local in_heat_cap = in_proto.heat_capacity
 
-                if power_s > 0 then
-                    machine.recipe_name = "utility/electricity_icon"
-                    machine.max_power_s = power_s
-                    local ing_list = {}
-                    if fluid_name and fluid_usage_s > 0 then
-                        table.insert(ing_list, { name = fluid_name, type = "fluid", amount = fluid_usage_s })
-                    end
-                    set_fixed_io(machine, ingredient_map, product_map, ing_list, {
-                        { name = "electricity_icon", type = "utility", amount = power_s / 1e6 }
-                    })
-                end
-                machine.energy_usage = 0
-                machine.reqenergy = 0
-            elseif machine.type == "reactor" then
-                local prototype = entity.prototype
-                local base_power_s = prototype.get_max_energy_usage(entity.quality) * 60
-                local bonus = get_reactor_neighbour_bonus(entity)
-                local heat_mw = base_power_s * (1 + bonus) / 1e6
-                local fuel_name = get_burner_fuel_name(entity)
-                if heat_mw > 0 then
-                    local ing_list = {}
-                    local prod_list = {
-                        { name = "heat_icon", type = "utility", amount = heat_mw }
-                    }
-                    if fuel_name then
-                        local fuel_proto = prototypes.item[fuel_name]
-                        if fuel_proto and fuel_proto.fuel_value and fuel_proto.fuel_value > 0 then
-                            local effectivity = prototype.burner_prototype and prototype.burner_prototype.effectivity or 1
-                            local fuel_rate = base_power_s / (fuel_proto.fuel_value * effectivity)
-                            table.insert(ing_list, { name = fuel_name, type = "item", amount = fuel_rate })
-                            if fuel_proto.burnt_result then
-                                table.insert(prod_list, { name = fuel_proto.burnt_result.name, type = "item", amount = fuel_rate })
+                        local min_out_temp = prototype.minimum_input_temperature or out_proto.default_temperature
+                        local out_delta_t = target_temp - min_out_temp
+                        local out_heat_cap = out_proto.heat_capacity
+
+                        if in_delta_t > 0 and in_heat_cap and in_heat_cap > 0 and out_delta_t > 0 and out_heat_cap and out_heat_cap > 0 then
+                            local in_fluid_rate = max_energy_s / (in_delta_t * in_heat_cap)
+                            local out_fluid_rate = max_energy_s / (out_delta_t * out_heat_cap)
+                            local ing_list = {
+                                { name = in_fluid, type = "fluid", amount = in_fluid_rate }
+                            }
+                            if prototype.heat_energy_source_prototype then
+                                table.insert(ing_list, { name = "heat_icon", type = "utility", amount = max_energy_s / 1e6 })
                             end
-                        end
-                        machine.recipe_name = "item/" .. fuel_name
-                    else
-                        machine.recipe_name = "utility/heat_icon"
-                    end
-                    set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
-                end
-                machine.energy_usage = prototype.get_max_energy_usage(entity.quality)
-                machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
-            elseif machine.type == "fusion-reactor" then
-                local prototype = entity.prototype
-                local fb_protos = prototype.fluidbox_prototypes or {}
-                local in_fluid = get_fluid_from_box(entity, 1, fb_protos[1])
-                local out_fluid = get_fluid_from_box(entity, 2, fb_protos[2])
-                local fluid_usage_s = (prototype.get_fluid_usage_per_tick(entity.quality) or 0) * 60
-                local ing_list = {}
-                local prod_list = {}
-                if in_fluid and fluid_usage_s > 0 then
-                    table.insert(ing_list, { name = in_fluid, type = "fluid", amount = fluid_usage_s })
-                end
-                if out_fluid and fluid_usage_s > 0 then
-                    table.insert(prod_list, { name = out_fluid, type = "fluid", amount = fluid_usage_s })
-                end
-                local fuel_name = get_burner_fuel_name(entity)
-                if fuel_name then
-                    local fuel_proto = prototypes.item[fuel_name]
-                    if fuel_proto and fuel_proto.fuel_value and fuel_proto.fuel_value > 0 then
-                        local out_proto = out_fluid and prototypes.fluid[out_fluid]
-                        local target_temp = prototype.target_temperature
-                        local power_s = prototype.get_max_energy_usage(entity.quality) * 60
-                        if out_proto and target_temp and out_proto.heat_capacity and out_proto.heat_capacity > 0 and target_temp > out_proto.default_temperature then
-                            power_s = fluid_usage_s * (target_temp - out_proto.default_temperature) * out_proto.heat_capacity
-                        end
-                        local effectivity = prototype.burner_prototype and prototype.burner_prototype.effectivity or 1
-                        if power_s > 0 then
-                            local fuel_rate = power_s / (fuel_proto.fuel_value * effectivity)
-                            table.insert(ing_list, { name = fuel_name, type = "item", amount = fuel_rate })
-                            if fuel_proto.burnt_result then
-                                table.insert(prod_list, { name = fuel_proto.burnt_result.name, type = "item", amount = fuel_rate })
-                            end
+                            local prod_list = {
+                                { name = out_fluid, type = "fluid", amount = out_fluid_rate }
+                            }
+                            machine.recipe_name = "fluid/" .. out_fluid
+                            set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
                         end
                     end
-                end
-                if #prod_list > 0 or #ing_list > 0 then
-                    machine.recipe_name = out_fluid and ("fluid/" .. out_fluid) or (fuel_name and ("item/" .. fuel_name))
-                    set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
-                end
-                machine.energy_usage = prototype.get_max_energy_usage(entity.quality)
-                machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
-            elseif machine.type == "fusion-generator" then
-                local prototype = entity.prototype
-                local fb_protos = prototype.fluidbox_prototypes or {}
-                local in_fluid, in_temp = get_fluid_from_box(entity, 1, fb_protos[1])
-                local out_fluid = get_fluid_from_box(entity, 2, fb_protos[2])
-                local fluid_usage_s = (prototype.get_fluid_usage_per_tick(entity.quality) or 0) * 60
-                local max_power_s = (prototype.get_max_power_output(entity.quality) or 0) * 60
-                local power_s = max_power_s
+                    machine.energy_usage = prototype.get_max_energy_usage(quality)
+                    machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, eff.consumption))
+                elseif machine.type == "generator" then
+                    local prototype = proto
+                    local fb_protos = prototype.fluidbox_prototypes
+                    local fluid_name, fluid_temp = get_fluid_from_box(entity, 1, fb_protos and fb_protos[1])
+                    local fluid_usage_s = (prototype.get_fluid_usage_per_tick(quality) or 0) * 60
+                    local max_power_s = (prototype.get_max_power_output(quality) or 0) * 60
+                    local effectivity = prototype.effectivity or 1
+                    local power_s = max_power_s
 
-                local in_proto = in_fluid and prototypes.fluid[in_fluid]
-                if in_proto and in_temp and fluid_usage_s > 0 then
-                    local temp = math.min(in_temp, prototype.maximum_temperature or in_temp)
-                    local delta_t = math.max(0, temp - in_proto.default_temperature)
-                    if delta_t > 0 and in_proto.heat_capacity and in_proto.heat_capacity > 0 then
-                        local avail = fluid_usage_s * delta_t * in_proto.heat_capacity * (prototype.effectivity or 1)
-                        if max_power_s > 0 and avail > max_power_s then
-                            if prototype.scale_fluid_usage and avail > 0 then
-                                fluid_usage_s = fluid_usage_s * (max_power_s / avail)
+                    local fluid_proto = fluid_name and prototypes.fluid[fluid_name]
+                    if fluid_proto and fluid_temp and fluid_usage_s > 0 then
+                        if prototype.burns_fluid then
+                            power_s = fluid_usage_s * (fluid_proto.fuel_value or 0) * effectivity
+                        else
+                            local temp = math.min(fluid_temp, prototype.maximum_temperature or fluid_temp)
+                            local delta_t = math.max(0, temp - fluid_proto.default_temperature)
+                            power_s = fluid_usage_s * delta_t * (fluid_proto.heat_capacity or 0) * effectivity
+                        end
+                        if max_power_s > 0 and power_s > max_power_s then
+                            if prototype.scale_fluid_usage and power_s > 0 then
+                                fluid_usage_s = fluid_usage_s * (max_power_s / power_s)
                             end
                             power_s = max_power_s
-                        elseif avail > 0 then
-                            power_s = avail
                         end
                     end
-                end
 
-                if power_s > 0 then
-                    machine.recipe_name = "utility/electricity_icon"
-                    machine.max_power_s = power_s
+                    if power_s > 0 then
+                        machine.recipe_name = "utility/electricity_icon"
+                        machine.max_power_s = power_s
+                        local ing_list = {}
+                        if fluid_name and fluid_usage_s > 0 then
+                            table.insert(ing_list, { name = fluid_name, type = "fluid", amount = fluid_usage_s })
+                        end
+                        set_fixed_io(machine, ingredient_map, product_map, ing_list, {
+                            { name = "electricity_icon", type = "utility", amount = power_s / 1e6 }
+                        })
+                    end
+                    machine.energy_usage = 0
+                    machine.reqenergy = 0
+                elseif machine.type == "reactor" then
+                    local prototype = proto
+                    local base_power_s = prototype.get_max_energy_usage(quality) * 60
+                    local bonus = get_reactor_neighbour_bonus(entity)
+                    local heat_mw = base_power_s * (1 + bonus) / 1e6
+                    local fuel_name = get_burner_fuel_name(entity)
+                    if heat_mw > 0 then
+                        local ing_list = {}
+                        local prod_list = {
+                            { name = "heat_icon", type = "utility", amount = heat_mw }
+                        }
+                        if fuel_name then
+                            local fuel_proto = prototypes.item[fuel_name]
+                            if fuel_proto and fuel_proto.fuel_value and fuel_proto.fuel_value > 0 then
+                                local effectivity = prototype.burner_prototype and prototype.burner_prototype.effectivity or 1
+                                local fuel_rate = base_power_s / (fuel_proto.fuel_value * effectivity)
+                                table.insert(ing_list, { name = fuel_name, type = "item", amount = fuel_rate })
+                                if fuel_proto.burnt_result then
+                                    table.insert(prod_list, { name = fuel_proto.burnt_result.name, type = "item", amount = fuel_rate })
+                                end
+                            end
+                            machine.recipe_name = "item/" .. fuel_name
+                        else
+                            machine.recipe_name = "utility/heat_icon"
+                        end
+                        set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
+                    end
+                    machine.energy_usage = prototype.get_max_energy_usage(quality)
+                    machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, eff.consumption))
+                elseif machine.type == "fusion-reactor" then
+                    local prototype = proto
+                    local fb_protos = prototype.fluidbox_prototypes or {}
+                    local in_fluid = get_fluid_from_box(entity, 1, fb_protos[1])
+                    local out_fluid = get_fluid_from_box(entity, 2, fb_protos[2])
+                    local fluid_usage_s = (prototype.get_fluid_usage_per_tick(quality) or 0) * 60
                     local ing_list = {}
-                    local prod_list = {
-                        { name = "electricity_icon", type = "utility", amount = power_s / 1e6 }
-                    }
+                    local prod_list = {}
                     if in_fluid and fluid_usage_s > 0 then
                         table.insert(ing_list, { name = in_fluid, type = "fluid", amount = fluid_usage_s })
                     end
                     if out_fluid and fluid_usage_s > 0 then
                         table.insert(prod_list, { name = out_fluid, type = "fluid", amount = fluid_usage_s })
                     end
-                    set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
-                end
-                machine.energy_usage = 0
-                machine.reqenergy = 0
-            elseif machine.type == "solar-panel" then
-                local power_s = get_solar_panel_power_s(entity, true)
-                if power_s > 0 then
-                    machine.recipe_name = "utility/electricity_icon"
-                    machine.max_power_s = power_s
-                    set_fixed_io(machine, ingredient_map, product_map, {}, {
-                        { name = "electricity_icon", type = "utility", amount = power_s / 1e6 }
-                    })
-                end
-                machine.energy_usage = 0
-                machine.reqenergy = 0
-            elseif machine.type == "thruster" then
-                local prototype = entity.prototype
-                local fb_protos = prototype.fluidbox_prototypes or {}
-                local fuel_fluid = get_fluid_from_box(entity, 1, fb_protos[1])
-                local oxidizer_fluid = get_fluid_from_box(entity, 2, fb_protos[2])
-                local max_perf = prototype.max_performance
-                if max_perf and max_perf.fluid_usage and max_perf.fluid_usage > 0 then
-                    local quality_mult = 1 + 0.3 * (entity.quality and entity.quality.level or 0)
-                    local fluid_usage_s = max_perf.fluid_usage * 60 * quality_mult
-                    local thrust_mn = max_perf.fluid_usage * (max_perf.effectivity or 1) * 100 * quality_mult
-                    local ing_list = {}
-                    if fuel_fluid then
-                        table.insert(ing_list, { name = fuel_fluid, type = "fluid", amount = fluid_usage_s })
+                    local fuel_name = get_burner_fuel_name(entity)
+                    if fuel_name then
+                        local fuel_proto = prototypes.item[fuel_name]
+                        if fuel_proto and fuel_proto.fuel_value and fuel_proto.fuel_value > 0 then
+                            local out_proto = out_fluid and prototypes.fluid[out_fluid]
+                            local target_temp = prototype.target_temperature
+                            local power_s = prototype.get_max_energy_usage(quality) * 60
+                            if out_proto and target_temp and out_proto.heat_capacity and out_proto.heat_capacity > 0 and target_temp > out_proto.default_temperature then
+                                power_s = fluid_usage_s * (target_temp - out_proto.default_temperature) * out_proto.heat_capacity
+                            end
+                            local effectivity = prototype.burner_prototype and prototype.burner_prototype.effectivity or 1
+                            if power_s > 0 then
+                                local fuel_rate = power_s / (fuel_proto.fuel_value * effectivity)
+                                table.insert(ing_list, { name = fuel_name, type = "item", amount = fuel_rate })
+                                if fuel_proto.burnt_result then
+                                    table.insert(prod_list, { name = fuel_proto.burnt_result.name, type = "item", amount = fuel_rate })
+                                end
+                            end
+                        end
                     end
-                    if oxidizer_fluid then
-                        table.insert(ing_list, { name = oxidizer_fluid, type = "fluid", amount = fluid_usage_s })
-                    end
-                    local prod_list = {}
-                    if thrust_mn > 0 then
-                        table.insert(prod_list, { name = "thrust", type = "utility", amount = thrust_mn })
-                    end
-                    if #ing_list > 0 or #prod_list > 0 then
-                        machine.recipe_name = "utility/thrust"
+                    if #prod_list > 0 or #ing_list > 0 then
+                        machine.recipe_name = out_fluid and ("fluid/" .. out_fluid) or (fuel_name and ("item/" .. fuel_name))
                         set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
                     end
+                    machine.energy_usage = prototype.get_max_energy_usage(quality)
+                    machine.reqenergy = machine.energy_usage * (1 + math.max(-0.8, eff.consumption))
+                elseif machine.type == "fusion-generator" then
+                    local prototype = proto
+                    local fb_protos = prototype.fluidbox_prototypes or {}
+                    local in_fluid, in_temp = get_fluid_from_box(entity, 1, fb_protos[1])
+                    local out_fluid = get_fluid_from_box(entity, 2, fb_protos[2])
+                    local fluid_usage_s = (prototype.get_fluid_usage_per_tick(quality) or 0) * 60
+                    local max_power_s = (prototype.get_max_power_output(quality) or 0) * 60
+                    local power_s = max_power_s
+
+                    local in_proto = in_fluid and prototypes.fluid[in_fluid]
+                    if in_proto and in_temp and fluid_usage_s > 0 then
+                        local temp = math.min(in_temp, prototype.maximum_temperature or in_temp)
+                        local delta_t = math.max(0, temp - in_proto.default_temperature)
+                        if delta_t > 0 and in_proto.heat_capacity and in_proto.heat_capacity > 0 then
+                            local avail = fluid_usage_s * delta_t * in_proto.heat_capacity * (prototype.effectivity or 1)
+                            if max_power_s > 0 and avail > max_power_s then
+                                if prototype.scale_fluid_usage and avail > 0 then
+                                    fluid_usage_s = fluid_usage_s * (max_power_s / avail)
+                                end
+                                power_s = max_power_s
+                            elseif avail > 0 then
+                                power_s = avail
+                            end
+                        end
+                    end
+
+                    if power_s > 0 then
+                        machine.recipe_name = "utility/electricity_icon"
+                        machine.max_power_s = power_s
+                        local ing_list = {}
+                        local prod_list = {
+                            { name = "electricity_icon", type = "utility", amount = power_s / 1e6 }
+                        }
+                        if in_fluid and fluid_usage_s > 0 then
+                            table.insert(ing_list, { name = in_fluid, type = "fluid", amount = fluid_usage_s })
+                        end
+                        if out_fluid and fluid_usage_s > 0 then
+                            table.insert(prod_list, { name = out_fluid, type = "fluid", amount = fluid_usage_s })
+                        end
+                        set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
+                    end
+                    machine.energy_usage = 0
+                    machine.reqenergy = 0
+                elseif machine.type == "solar-panel" then
+                    local power_s = get_solar_panel_power_s(entity, true)
+                    if power_s > 0 then
+                        machine.recipe_name = "utility/electricity_icon"
+                        machine.max_power_s = power_s
+                        set_fixed_io(machine, ingredient_map, product_map, {}, {
+                            { name = "electricity_icon", type = "utility", amount = power_s / 1e6 }
+                        })
+                    end
+                    machine.energy_usage = 0
+                    machine.reqenergy = 0
+                elseif machine.type == "thruster" then
+                    local prototype = proto
+                    local fb_protos = prototype.fluidbox_prototypes or {}
+                    local fuel_fluid = get_fluid_from_box(entity, 1, fb_protos[1])
+                    local oxidizer_fluid = get_fluid_from_box(entity, 2, fb_protos[2])
+                    local max_perf = prototype.max_performance
+                    if max_perf and max_perf.fluid_usage and max_perf.fluid_usage > 0 then
+                        local quality_mult = 1 + 0.3 * (quality and quality.level or 0)
+                        local fluid_usage_s = max_perf.fluid_usage * 60 * quality_mult
+                        local thrust_mn = max_perf.fluid_usage * (max_perf.effectivity or 1) * 100 * quality_mult
+                        local ing_list = {}
+                        if fuel_fluid then
+                            table.insert(ing_list, { name = fuel_fluid, type = "fluid", amount = fluid_usage_s })
+                        end
+                        if oxidizer_fluid then
+                            table.insert(ing_list, { name = oxidizer_fluid, type = "fluid", amount = fluid_usage_s })
+                        end
+                        local prod_list = {}
+                        if thrust_mn > 0 then
+                            table.insert(prod_list, { name = "thrust", type = "utility", amount = thrust_mn })
+                        end
+                        if #ing_list > 0 or #prod_list > 0 then
+                            machine.recipe_name = "utility/thrust"
+                            set_fixed_io(machine, ingredient_map, product_map, ing_list, prod_list)
+                        end
+                    end
+                    machine.energy_usage = 0
+                    machine.reqenergy = 0
+                elseif turret_types[machine.type] then
+                    local prototype = proto
+                    local ing_list, prod_list, recipe_name, active_energy, total_dps = get_turret_io(entity)
+                    machine.turret_active_energy = active_energy
+                    machine.total_theorical_dps = total_dps
+                    if recipe_name and ((prod_list and #prod_list > 0) or (ing_list and #ing_list > 0)) then
+                        machine.recipe_name = recipe_name
+                        set_fixed_io(machine, ingredient_map, product_map, ing_list or {}, prod_list or {})
+                    end
+                    machine.energy_usage = prototype.get_max_energy_usage(quality)
+                    machine.reqenergy = machine.energy_usage
                 end
-                machine.energy_usage = 0
-                machine.reqenergy = 0
-            elseif turret_types[machine.type] then
-                local prototype = entity.prototype
-                local ing_list, prod_list, recipe_name, active_energy, total_dps = get_turret_io(entity)
-                machine.turret_active_energy = active_energy
-                machine.total_theorical_dps = total_dps
-                if recipe_name and ((prod_list and #prod_list > 0) or (ing_list and #ing_list > 0)) then
-                    machine.recipe_name = recipe_name
-                    set_fixed_io(machine, ingredient_map, product_map, ing_list or {}, prod_list or {})
+                if previous_recipe ~= machine.recipe_name then
+                    machine.overlay_target = nil
+                    factory.structure_change = true
+                elseif previous_craft_s ~= machine.theorical_craft_s or
+                    previous_prod ~= machine.productivity or
+                    previous_quality_bonus ~= machine.quality_bonus then
+                    factory.structure_change = true
                 end
-                machine.energy_usage = prototype.get_max_energy_usage(entity.quality)
-                machine.reqenergy = machine.energy_usage
-            end
-            if previous_recipe ~= machine.recipe_name then
+            else
                 factory.structure_change = true
             end
         else
@@ -1720,7 +1830,11 @@ function Production.compute_production(factory, full)
             factory.machine_map[machine.id] = nil
         elseif machine.recipe_name then
             local craft_per_s = 0
-            if machine.type == "assembling-machine" or machine.type == "furnace" or machine.type == "rocket-silo" then
+            local is_ghost = (entity.type == "entity-ghost")
+            if is_ghost then
+                machine.missing_product = nil
+                machine.full_output_product = nil
+            elseif machine.type == "assembling-machine" or machine.type == "furnace" or machine.type == "rocket-silo" then
                 local products_finished = entity.products_finished
                 local crafting_progress = entity.crafting_progress
                 local bonus_progress = entity.bonus_progress
@@ -1829,8 +1943,10 @@ function Production.compute_production(factory, full)
                     end
                 end
 
-                local max_energy_usage = entity.prototype.get_max_energy_usage(entity.quality)
-                machine.reqenergy = max_energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
+                local lab_proto, lab_quality = tools.get_effective_entity_info(entity)
+                local lab_eff = tools.get_effective_effects(entity)
+                local max_energy_usage = lab_proto.get_max_energy_usage(lab_quality)
+                machine.reqenergy = max_energy_usage * (1 + math.max(-0.8, lab_eff.consumption))
                 local usage = 0
                 if machine.reqenergy > 0 then
                     usage = math.min(machine.reqenergy, energy) / machine.reqenergy
@@ -1862,8 +1978,10 @@ function Production.compute_production(factory, full)
                 local status = entity.status
                 machine.missing_product = nil
                 machine.full_output_product = nil
-                local max_energy_usage = entity.prototype.get_max_energy_usage(entity.quality)
-                machine.reqenergy = max_energy_usage * (1 + math.max(-0.8, entity.consumption_bonus))
+                local lab_proto, lab_quality = tools.get_effective_entity_info(entity)
+                local lab_eff = tools.get_effective_effects(entity)
+                local max_energy_usage = lab_proto.get_max_energy_usage(lab_quality)
+                machine.reqenergy = max_energy_usage * (1 + math.max(-0.8, lab_eff.consumption))
                 local usage = 0
                 if status == defines.entity_status.working then
                     usage = 1
@@ -1957,9 +2075,11 @@ function Production.compute_production(factory, full)
             if energy_key and (max_energy > 0 or drain_energy > 0) then
                 local theorical_energy = max_energy * (machine.usage or 1) + drain_energy
                 energy_map[energy_key] = (energy_map[energy_key] or 0) + theorical_energy
-                local real_energy = max_energy * real_usage + drain_energy
-                if real_energy > 0 then
-                    real_energy_map[energy_key] = (real_energy_map[energy_key] or 0) + real_energy
+                if not is_ghost then
+                    local real_energy = max_energy * real_usage + drain_energy
+                    if real_energy > 0 then
+                        real_energy_map[energy_key] = (real_energy_map[energy_key] or 0) + real_energy
+                    end
                 end
             end
             local pollutant_name, active_pollution, passive_pollution = get_machine_pollution(entity, machine)
@@ -1968,9 +2088,11 @@ function Production.compute_production(factory, full)
                 if theorical_pollution ~= 0 then
                     pollution_map[pollutant_name] = (pollution_map[pollutant_name] or 0) + theorical_pollution
                 end
-                local real_pollution = active_pollution * real_usage + passive_pollution
-                if real_pollution ~= 0 then
-                    real_pollution_map[pollutant_name] = (real_pollution_map[pollutant_name] or 0) + real_pollution
+                if not is_ghost then
+                    local real_pollution = active_pollution * real_usage + passive_pollution
+                    if real_pollution ~= 0 then
+                        real_pollution_map[pollutant_name] = (real_pollution_map[pollutant_name] or 0) + real_pollution
+                    end
                 end
             end
             if machine.products then
@@ -2264,6 +2386,9 @@ end
 ---@return integer iter
 ---@return boolean need_pass2
 local function solve_exact(constraints, max_iter)
+    if #constraints == 0 then
+        return true, {}, 1, false
+    end
     local equations = {}
     for _, c in ipairs(constraints) do
         local copy = {}
@@ -2679,6 +2804,13 @@ function Production.solve(factory)
     local recipe_names = {}
     for name, _ in pairs(recipes) do table.insert(recipe_names, name) end
     table.sort(recipe_names)
+
+    if #recipe_names == 0 then
+        factory.var_values = {}
+        factory.usage_map = {}
+        factory.solver_failure = false
+        return
+    end
 
     local max_iter = settings.global[commons.prefix .. "-solver_iteration"].value
     local ok, var_values, iter, need_pass2 = solve_exact(relaxed_constraints, max_iter)
