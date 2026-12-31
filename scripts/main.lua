@@ -1011,7 +1011,7 @@ tools.on_named_event(prefix .. ".bgraph", defines.events.on_gui_click,
         ---@type Factory
         local factory = vars.factory
 
-        if not factory.machines then
+        if not factory or not factory.machines then
             return
         end
 
@@ -1020,7 +1020,7 @@ tools.on_named_event(prefix .. ".bgraph", defines.events.on_gui_click,
         local recipes = {}
         for _, machine in pairs(factory.machines) do
             local name = machine.recipe_name
-            if name then
+            if name and name ~= "" then
                 local recipe = { name = name }
                 recipes[name] = recipe
             end

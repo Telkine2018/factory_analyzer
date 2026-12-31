@@ -338,9 +338,9 @@ end
 ---@return number
 function commons.get_consumed_numbers(machine, product)
     local t_consume_base = machine.ingredients[product]
-    if t_consume_base then
+    if t_consume_base and machine.produced_craft_s and machine.produced_craft_s > 0 then
         local theorical = t_consume_base * machine.theorical_craft_s
-        local real = t_consume_base * machine.craft_per_s /
+        local real = t_consume_base * (machine.craft_per_s or 0) /
             machine.produced_craft_s * machine.theorical_craft_s
         return real, theorical
     else
@@ -356,7 +356,7 @@ function commons.get_produced_numbers(machine, product)
     local t_product_base = machine.products[product]
     if t_product_base and machine.produced_craft_s then
         local theorical = t_product_base * machine.produced_craft_s
-        local real = t_product_base * machine.craft_per_s
+        local real = t_product_base * (machine.craft_per_s or 0)
         return real, theorical
     else
         return 0, 0

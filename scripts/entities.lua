@@ -248,7 +248,7 @@ function Entities.update(factory)
                             craft_s = theorical_craft_s
                         end
                     else
-                        craft_s = machine.craft_per_s * coef
+                        craft_s = (machine.craft_per_s or 0) * coef
                     end
                     if craft_s then
                         local pkey = selected.key or (selected.type .. "/" .. selected.name)
@@ -273,11 +273,13 @@ function Entities.update(factory)
                         text = string.format("%.1f", usage * 100) .. " %"
                     end
                 else
-                    usage = machine.craft_per_s / machine.produced_craft_s
-                    if factory.solver and machine.usage > 0 then
-                        usage = usage / machine.usage
+                    if machine.produced_craft_s > 0 then
+                        usage = (machine.craft_per_s or 0) / machine.produced_craft_s
+                        if factory.solver and machine.usage and machine.usage > 0 then
+                            usage = usage / machine.usage
+                        end
+                        text = string.format("%.1f", usage * 100) .. " %"
                     end
-                    text = string.format("%.1f", usage * 100) .. " %"
                 end
             end
 

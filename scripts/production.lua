@@ -271,7 +271,8 @@ function Production.add_machine(factory, entity)
         productivity = 1,
         reqenergy = 0,
         ingredients = {},
-        recipe_name = ''
+        recipe_name = '',
+        craft_per_s = 0
     }
     factory.machine_map[entity.unit_number] = machine
     factory.structure_change = true
